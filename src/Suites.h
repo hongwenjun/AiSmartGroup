@@ -8,9 +8,14 @@
 #define SG_SUITES_H
 
 #include "IllustratorSDK.h"
+// ai::UnicodeString 的实现由 SDK 以源码形式提供（IAIUnicodeString.cpp），
+// 但它内部要通过 sAIUnicodeString 套件指针转发，所以必须先拿到这个套件。
+#include "AIUnicodeString.h"
 
 extern "C" {
     extern SPBasicSuite*     sSPBasic;      // 基础套件：AcquireSuite / 内存分配
+    extern SPBlocksSuite*    sSPBlocks;     // 内存块：SDK 里的 ai::AutoBuffer 依赖
+    extern AIUnicodeStringSuite* sAIUnicodeString;  // 字符串：ai::UnicodeString 的实现依赖
     extern AIArtSuite*       sAIArt;        // 图稿：取外框、建组、改层级
     extern AIArtSetSuite*    sAIArtSet;     // 图稿集合：取当前选择
     extern AIMenuSuite*      sAIMenu;       // 菜单

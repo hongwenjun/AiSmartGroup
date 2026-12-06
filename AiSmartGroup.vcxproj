@@ -18,7 +18,7 @@
     <Keyword>Win32Proj</Keyword>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <!-- 改成你自己机器上的 Illustrator 2023 SDK 路径；也可以用环境变量 AISDK 覆盖 -->
-    <AISDK Condition="'$(AISDK)' == ''">C:\Program Files\Adobe\Adobe Illustrator 2023 SDK</AISDK>
+    <AISDK Condition="'$(AISDK)' == ''">D:\AI2023SDK</AISDK>
   </PropertyGroup>
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -56,16 +56,19 @@
       <SDLCheck>false</SDLCheck>
       <ConformanceMode>false</ConformanceMode>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
-      <AdditionalIncludeDirectories>$(AISDK)\source;$(ProjectDir)src;$(ProjectDir)res;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN_ENV=1;MAC_ENV=0;WIN32;_WINDOWS;_USRDLL;_CRT_SECURE_NO_WARNINGS;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <!-- /utf-8：源码里有中文，必须显式指定，否则 MSVC 会按本地代码页解析而乱码 -->
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(AISDK)\illustratorapi\illustrator;$(AISDK)\illustratorapi\pica_sp;$(AISDK)\illustratorapi\ate;$(AISDK)\samplecode\common\includes;$(ProjectDir)src;$(ProjectDir)res;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <!-- 不要定义 MAC_ENV：SPConfig.h 用 defined(MAC_ENV) 判断平台，定义了就 #error -->
+      <PreprocessorDefinitions>WIN_ENV=1;WIN32;_WINDOWS;_USRDLL;_CRT_SECURE_NO_WARNINGS;NOMINMAX;_SILENCE_CXX17_ITERATOR_BASE_CLASS_DEPRECATION_WARNING;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- /utf-8：源码里有中文，必须显式指定；/wd4828 屏蔽 SDK 头里 CP1252 字符的告警 -->
+      <AdditionalOptions>/utf-8 /wd4828 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(AISDK)\lib\Win\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>$(SG_PIPL_RES);$(SG_AI_PLUGIN_LIB);%(AdditionalDependencies)</AdditionalDependencies>
+      <!-- 入口导出：SDK 的声明里没有 __declspec(dllexport)，只能靠链接器导出 -->
+      <AdditionalOptions>/EXPORT:PluginMain %(AdditionalOptions)</AdditionalOptions>
       <OutputFile>$(OutDir)$(ProjectName).aip</OutputFile>
       <ImportLibrary>$(OutDir)$(ProjectName).lib</ImportLibrary>
       <IgnoreAllDefaultLibraries>false</IgnoreAllDefaultLibraries>
@@ -103,6 +106,10 @@
     <ClCompile Include="src\SmartGroup.cpp" />
     <ClCompile Include="src\OptionsDialog.cpp" />
     <ClCompile Include="src\Algo.cpp" />
+    <!-- ai::UnicodeString 的实现，SDK 以源码形式提供，必须一起编进来 -->
+    <ClCompile Include="$(AISDK)\illustratorapi\illustrator\IAIUnicodeString.cpp">
+      <AdditionalIncludeDirectories>$(AISDK)\illustratorapi\illustrator;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Plugin.h" />

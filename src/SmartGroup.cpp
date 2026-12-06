@@ -322,9 +322,15 @@ ASErr SGCmdPreviewBoxes()
     }
 
     // 用当前描边样式：无填充 + 细描边
+    // GetCurrentPathStyle 在真 SDK 里是 4 个参数（styleMap / 高级描边参数 / 是否有高级填充）
     AIPathStyle style;
+    AIPathStyleMap styleMap;
+    AIDictionaryRef advStrokeParams = nullptr;
+    AIBoolean hasAdvFill = false;
     bool hasStyle = false;
-    if (sAIPathStyle && sAIPathStyle->GetCurrentPathStyle(&style) == kNoErr) {
+    if (sAIPathStyle &&
+        sAIPathStyle->GetCurrentPathStyle(&style, &styleMap, &advStrokeParams,
+                                          &hasAdvFill) == kNoErr) {
         style.fillPaint   = false;
         style.strokePaint = true;
         style.stroke.width = 0.5;

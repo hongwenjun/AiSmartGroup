@@ -148,9 +148,13 @@ ASErr SGHandleMenu(AIMenuMessage* message)
 //----------------------------------------------------------------------------
 // 插件入口
 //----------------------------------------------------------------------------
-extern "C" __declspec(dllexport) ASErr ASAPI PluginMain(char* caller,
-                                                        char* selector,
-                                                        void* message)
+// 入口签名必须和 SDK 的声明逐字一致（Plugin.hpp:52）
+//     extern "C" ASAPI ASErr PluginMain(char* caller, char* selector, void* message);
+// 这里不加 __declspec(dllexport)：声明里没有，加了 MSVC 会报 C2375（不同的链接）。
+// 导出由链接器的 /EXPORT:PluginMain 完成（vcxproj 里同名配置）。
+extern "C" ASErr ASAPI PluginMain(char* caller,
+                                  char* selector,
+                                  void* message)
 {
     if (!caller || !selector) return kNoErr;
 

@@ -4,11 +4,10 @@
 #ifndef SG_PLUGIN_H
 #define SG_PLUGIN_H
 
+// 注意：SPConfig.h 用 defined(WIN_ENV) / defined(MAC_ENV) 判断平台，
+// 所以只能定义 WIN_ENV，绝对不能定义 MAC_ENV=0（定义了就当成 Mac 直接 #error）。
 #if !defined(WIN_ENV)
 #define WIN_ENV 1
-#endif
-#if !defined(MAC_ENV)
-#define MAC_ENV 0
 #endif
 
 #include "IllustratorSDK.h"
@@ -71,9 +70,10 @@ inline HWND SGMainWindow()
 void SGSayf(const wchar_t* fmt, ...);
 
 // UTF-8（源码字面量）→ ai::UnicodeString
+// 必须显式指定 UTF-8：默认的 kAIPlatformCharacterEncoding 在中文 Windows 上是 GBK。
 inline ai::UnicodeString SGText(const char* utf8)
 {
-    return ai::UnicodeString(utf8);
+    return ai::UnicodeString(utf8, kAIUTF8CharacterEncoding);
 }
 
 #endif // SG_PLUGIN_H

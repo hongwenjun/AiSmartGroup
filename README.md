@@ -11,31 +11,35 @@
 
 | 方式 | 需要装什么 | 得到什么 | 适合 |
 | --- | --- | --- | --- |
-| **A. 脚本版** | 什么都不用装 | `script/SmartGroup.jsx` | 想立刻用；不想折腾 SDK |
-| **B. 插件版** | Illustrator SDK + VS2022 | 常驻菜单的 `AiSmartGroup.aip` | 想固定在菜单里、给别人分发 |
+| **A. 插件版** | Illustrator SDK（本机 `D:\AI2023SDK`） | 常驻菜单的 `AiSmartGroup.aip`，**已经编好了** | 想固定在菜单里、给别人分发 |
+| **B. 脚本版** | 什么都不用装 | `script/SmartGroup.jsx` | 临时用；或插件装不上时兜底 |
 
 两条路是同一套算法（`SGClusterRects` 与 `sg::ClusterRects` 逐行对应），效果一致。
 
-### A. 脚本版：现在就能跑
+### A. 插件版：`bin\Release\AiSmartGroup.aip` 已经编好
 
-1. Illustrator 里 **文件 → 脚本 → 其它脚本…**，选中 `script/SmartGroup.jsx`；
-2. 想固定到菜单：双击 `script/install_jsx.bat`（提示没权限就右键"以管理员身份运行"），
-   之后 **文件 → 脚本 → SmartGroup** 直接点；
-3. 选中对象 → 运行 → 填容差 → 确定。
+只要两步：
 
-和插件版的差别只有两点：撤销粒度是"一组一步"（插件是整个命令一步）；没有"按上次容差直接执行"，
-每次都会弹参数框。预览容差框、同图层分组、参数记忆都有。
+1. 双击 `install_aip.bat`（会自己申请管理员权限），把 aip 复制进
+   `C:\Program Files\Adobe\Adobe Illustrator 2023\Plug-ins\`；
+2. 重启 Illustrator，菜单在 **窗口 → 实用程序 → 智能群组**。
 
-### B. 插件版：一条命令编出 .aip
-
-前提：Visual Studio 2022（勾了"使用 C++ 的桌面开发"）、Python、Illustrator 2023 SDK（免费）。
+要重新编译（改了代码之后）：
 
 ```bat
-build_aip.bat "D:\Adobe Illustrator 2023 SDK"
+build_cl.bat "D:\AI2023SDK"
 ```
 
-编译完在 `bin\Release\AiSmartGroup.aip`。SDK 还没下载的话，写一个 bat 脚本只会告诉你下载地址——
-所以**先按 A 用起来**，等需要分发时再编。
+`build_cl.bat` 直接用 `cl.exe`，**不需要 Visual Studio**（用本机的 `C:\MSVC2022`）；
+装了完整 VS2022 的话也可以用 `build_aip.bat` 走 MSBuild。
+
+### B. 脚本版：装不上插件时用它
+
+1. Illustrator 里 **文件 → 脚本 → 其它脚本…**，选中 `script/SmartGroup.jsx`；
+2. 想固定到菜单：双击 `script/install_jsx.bat`，之后 **文件 → 脚本 → SmartGroup** 直接点。
+
+和插件版的差别：撤销粒度是"一组一步"（插件是整个命令一步）；没有"按上次容差直接执行"，
+每次都会弹参数框。预览容差框、同图层分组、参数记忆都有。
 
 ## 1. 功能
 
@@ -63,9 +67,12 @@ build_aip.bat "D:\Adobe Illustrator 2023 SDK"
 ```
 AiSmartGroup/
 ├── AiSmartGroup.sln / .vcxproj       VS2022 工程（x64，输出 .aip）
-├── build_aip.bat                     ★ 一键编译（自动找 MSBuild、补 PiPL 资源）
+├── build_cl.bat                      ★ 一键编译（只用 cl.exe，不需要 VS）
+├── build_aip.bat                     一键编译（走 MSBuild，需要 VS2022）
+├── install_aip.bat                   ★ 装进 AI 的 Plug-ins（自动提权）
+├── bin/Release/AiSmartGroup.aip       ★ 已编好的插件
 ├── script/
-│   ├── SmartGroup.jsx                ★ 脚本版，功能等价，不需要 SDK
+│   ├── SmartGroup.jsx                脚本版，功能等价，不需要 SDK
 │   └── install_jsx.bat               装进 AI 的“文件 → 脚本”菜单
 ├── src/
 │   ├── Algo.h / Algo.cpp             ★ 核心算法，纯 C++，不依赖 SDK，可单独编译测试
@@ -94,22 +101,34 @@ AiSmartGroup/
 ### 3.0 准备
 
 - **Illustrator 2023**（27.x，64 位）
-- **Adobe Illustrator 2023 SDK**（Adobe 官网 → 开发者中心下载）
-- **Visual Studio 2022**，安装"使用 C++ 的桌面开发"工作负载
+- **Adobe Illustrator 2023 SDK**：本机放在 `D:\AI2023SDK`（这个 SDK 是 Build 695）
+- 编译器：`cl.exe` 就行。本机用的是精简 MSVC `C:\MSVC2022`，所以 `build_cl.bat` 不需要 VS2022
 
-### 3.1 指定 SDK 路径
+### 3.1 SDK 目录布局（和网上很多老教程不一样）
 
-打开 `AiSmartGroup.vcxproj`，改这一行的默认值（或用环境变量 `AISDK` 覆盖）：
+这个 SDK 解压后是：
 
-```xml
-<AISDK Condition="'$(AISDK)' == ''">C:\Program Files\Adobe\Adobe Illustrator 2023 SDK</AISDK>
+```
+AI2023SDK\
+├── illustratorapi\
+│   ├── illustrator\       ← AI 各套件头文件（AIArt.h / AIMenu.h / ...）
+│   ├── pica_sp\           ← SP 基础层（SPBasic.h / SPConfig.h / SPBlocks.h）
+│   ├── ate\               ← 文本引擎头
+│   └── illustrator\IAIUnicodeString.cpp   ← ai::UnicodeString 的实现（源码）
+└── samplecode\common\includes\            ← IllustratorSDK.h 在这里
 ```
 
-工程里用到 SDK 的三处配置：
+所以头文件目录是**四个**，不是老教程里的 `$(AISDK)\source`：
 
-- 头文件：`$(AISDK)\source`
-- 库目录：`$(AISDK)\lib\Win\x64`
-- 库文件：`AIPluginLib.lib`（个别 SDK 版本没有这个库，可先删掉试编译，AI 的 API 全部由 suite 指针提供）
+```xml
+$(AISDK)\illustratorapi\illustrator
+$(AISDK)\illustratorapi\pica_sp
+$(AISDK)\illustratorapi\ate
+$(AISDK)\samplecode\common\includes
+```
+
+这个 SDK **没有任何 .lib**，`AIPluginLib.lib` 不存在（AI 的 API 全部走 suite 指针）。
+工程里已改成 `Exists()` 条件链接，没有这个库也能编。
 
 ### 3.2 PiPL 资源（关键一步，别跳过）
 
@@ -132,17 +151,15 @@ python tools\make_pipl.py --name "AI Smart Group" --entry PluginMain --out build
 
 ### 3.3 生成与安装
 
-用 VS2022 打开 `AiSmartGroup.sln`，配置选 **Release | x64**，生成。
-产物：`bin\Release\AiSmartGroup.aip`。
-
-复制到（需要管理员权限）：
-
-```
-C:\Program Files\Adobe\Adobe Illustrator 2023\Plug-ins\AiSmartGroup.aip
+```bat
+build_cl.bat "D:\AI2023SDK"
+install_aip.bat
 ```
 
-重启 Illustrator。开发期也可以先放用户目录（部分版本支持）：
-`%APPDATA%\Adobe\Adobe Illustrator 2023 Settings\zh_CN\x64\Plug-ins\`。
+产物 `bin\Release\AiSmartGroup.aip`（59,904 字节，x64，导出 `PluginMain`），
+`install_aip.bat` 会自己申请管理员权限复制到 Plug-ins 目录。重启 Illustrator 即可。
+
+卸载：`install_aip.bat /u`。
 
 调试：把 `bin\Release\AiSmartGroup.aip` 配成调试目标，命令填 `Illustrator.exe` 的完整路径，
 即可附加调试（Debug 配置要确认用的是 `/MDd`，与 Illustrator 自带的 CRT 无冲突）。
@@ -182,18 +199,34 @@ n=20000  组数=16402  相交测试=878790  耗时=10.6 ms
 
 已验证（本机可复现）：
 
+- **真 SDK 编译通过**：`build_cl.bat "D:\AI2023SDK"` → `bin\Release\AiSmartGroup.aip`，
+  59,904 字节，machine = x64，导出表里只有 `PluginMain`。
+- **PiPL 资源回读**：`PIPL/PLUGIN` 共 112 字节，内容
+  `ADBEivrs=2 / ADBEwx86="PluginMain" / ADBEkind='SPEA' / ADBEpinm="AI Smart Group"`，
+  与 Illustrator 2023 自带官方插件的格式逐字节一致。
+- 依赖只有 `USER32 / ADVAPI32 / MSVCP140 / VCRUNTIME140* / KERNEL32`，
+  本机 `System32` 里都有（AI 也自带一份）。
 - `g++ -std=c++17 -O2 src/Algo.cpp test/algo_test.cpp` → 60 轮随机 × 5 种容差，结果与暴力实现
   **完全一致**；链式重叠、容差边界、负容差、网格阵列等场景通过；2 万对象 10.6 ms。
-- `g++ -fsyntax-only -Wall -Wextra`（配 `test/sdkstub`）→ 5 个源文件零警告零错误。
-- `rc.exe` 编译 `res/SmartGroup.rc` 通过。
-- `make_pipl.py` 生成的 `.res` 被 MSVC link 接受，回读 DLL 得到的资源与预期逐字节一致。
+- `rc.exe` 编译 `res/SmartGroup.rc` 通过；对话框资源 `#5/#101`、版本信息 `#16/#1` 都在 aip 里。
 - `node test/jsx_algo_test.js` → JSX 版聚类 2800 组用例与暴力实现**完全一致**，2 万对象 42 ms。
 
-未验证（需要装 SDK 的机器）：
+真 SDK 编译时才发现并修掉的问题（用桩头文件一次都发现不了）：
 
-- 用真 SDK 头文件编译（suite 版本宏、`AIPluginLib.lib` 是否存在，各 SDK 版本略有差异）。
-- 在 Illustrator 里实际点菜单跑一遍；脚本版的 `executeMenuCommand("group")` 同样没在 AI 内实跑过
-  （这台机器上无权限用 COM 自动化启动 AI 做自动化测试）。
+| 现象 | 原因 | 修法 |
+| --- | --- | --- |
+| `SPConfig.h(81): fatal error C1189: #error` | 同时定义了 `MAC_ENV=0`，而它用 `defined()` 判断平台 | 只定义 `WIN_ENV` |
+| `error C2375: PluginMain 重定义；不同的链接` | SDK 声明里没有 `__declspec(dllexport)` | 去掉 dllexport，改用链接器 `/EXPORT:PluginMain` |
+| `LNK2019: ai::UnicodeString::UnicodeString` | 实现是 SDK 里的 `IAIUnicodeString.cpp` 源码，没编进来 | 加进编译列表 |
+| `LNK2019: sSPBlocks` | 上者的 `ai::AutoBuffer` 依赖 SP Blocks 套件 | 定义并在启动时最先 Acquire |
+| `GetCurrentPathStyle` 参数个数不对 | 真 SDK 是 4 个参数 | 补 `AIPathStyleMap / advStrokeParams / hasAdvFill` |
+| 菜单中文乱码（潜在） | 默认 `kAIPlatformCharacterEncoding` 在中文 Windows 上是 GBK | 显式传 `kAIUTF8CharacterEncoding` |
+
+未验证：
+
+- **在 Illustrator 里实际点一遍菜单**。这台机器没权限往 `Program Files\...\Plug-ins` 写文件
+  （`Permission denied`），所以装插件、启动 AI 这一步得你来跑。
+- 脚本版的 `executeMenuCommand("group")` 也没在 AI 内实跑过（COM 自动化被安全策略拦了）。
 
 ## 6. 常见问题
 

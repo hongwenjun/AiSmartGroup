@@ -5,6 +5,8 @@
 
 extern "C" {
     SPBasicSuite*     sSPBasic     = nullptr;
+    SPBlocksSuite*    sSPBlocks    = nullptr;
+    AIUnicodeStringSuite* sAIUnicodeString = nullptr;
     AIArtSuite*       sAIArt       = nullptr;
     AIArtSetSuite*    sAIArtSet    = nullptr;
     AIMenuSuite*      sAIMenu      = nullptr;
@@ -21,18 +23,32 @@ extern "C" {
         if (_e != kNoErr) { (ptr) = nullptr; return (ASErr)_e; }             \
     } while (0)
 
+// 可选套件：拿不到不算失败（例如预览框用的 Path/PathStyle、统计用的 Undo），
+// 相关功能自己判空跳过。避免某个套件版本对不上就让整个插件启动失败。
+#define SG_ACQUIRE_SOFT(name, ver, ptr)                                     \
+    do {                                                                    \
+        if (sSPBasic->AcquireSuite((name), (ver),                            \
+                                   (const void**)&(ptr)) != kNoErr)          \
+            (ptr) = nullptr;                                                 \
+    } while (0)
+
 ASErr SGAcquireSuites(SPBasicSuite* basic)
 {
     if (!basic) return kNoErr;
     sSPBasic = basic;
 
+    // 必须先拿这两个基础件：ai::UnicodeString 的实现走 ai::AutoBuffer，
+    // 而 AutoBuffer 的分配器要 sSPBlocks；顺序错了启动即崩溃。
+    SG_ACQUIRE(kSPBlocksSuite, kSPBlocksSuiteVersion, sSPBlocks);
+    SG_ACQUIRE(kAIUnicodeStringSuite, kAIUnicodeStringSuiteVersion, sAIUnicodeString);
     SG_ACQUIRE(kAIArtSuite,       kAIArtSuiteVersion,       sAIArt);
     SG_ACQUIRE(kAIArtSetSuite,    kAIArtSetSuiteVersion,    sAIArtSet);
     SG_ACQUIRE(kAIMenuSuite,      kAIMenuSuiteVersion,      sAIMenu);
-    SG_ACQUIRE(kAIUndoSuite,      kAIUndoSuiteVersion,      sAIUndo);
-    SG_ACQUIRE(kAIDocumentSuite,  kAIDocumentSuiteVersion,  sAIDocument);
-    SG_ACQUIRE(kAIPathSuite,      kAIPathSuiteVersion,      sAIPath);
-    SG_ACQUIRE(kAIPathStyleSuite, kAIPathStyleSuiteVersion, sAIPathStyle);
+
+    SG_ACQUIRE_SOFT(kAIUndoSuite,     kAIUndoSuiteVersion,     sAIUndo);
+    SG_ACQUIRE_SOFT(kAIDocumentSuite, kAIDocumentSuiteVersion, sAIDocument);
+    SG_ACQUIRE_SOFT(kAIPathSuite,     kAIPathSuiteVersion,     sAIPath);
+    SG_ACQUIRE_SOFT(kAIPathStyleSuite, kAIPathStyleSuiteVersion, sAIPathStyle);
 
     return kNoErr;
 }
@@ -54,5 +70,7 @@ void SGReleaseSuites()
     SG_RELEASE(kAIMenuSuite,      kAIMenuSuiteVersion,      sAIMenu);
     SG_RELEASE(kAIArtSetSuite,    kAIArtSetSuiteVersion,    sAIArtSet);
     SG_RELEASE(kAIArtSuite,       kAIArtSuiteVersion,       sAIArt);
+    SG_RELEASE(kAIUnicodeStringSuite, kAIUnicodeStringSuiteVersion, sAIUnicodeString);
+    SG_RELEASE(kSPBlocksSuite,    kSPBlocksSuiteVersion,    sSPBlocks);
     sSPBasic = nullptr;
 }
