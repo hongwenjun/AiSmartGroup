@@ -1,7 +1,9 @@
 # 兰雅智能群组 · Illustrator 智能群组插件（AIP）
 
 > 作者：**兰雅** · <https://lyvba.com>
-> 版本：**1.0.5**（Illustrator 2023 / 27.x / 64 位）
+> 版本：**1.2.0**（Illustrator 2023 / 27.x / 64 位）
+> 新增：**群组面板**（AI 原生浮动面板，窗口菜单一键开关）
+> 修复：面板里点按钮没反应（缺少应用上下文）；辅助线物件外框按路径几何精确计算
 > 产物：`bin\Release\AiSmartGroup.aip`
 
 一个 Adobe Illustrator 2023 (27.x, 64 位) 的 C++ AIP 插件：按**外框重叠关系**把散落的对象自动群组，
@@ -17,9 +19,8 @@
 | 方式 | 需要装什么 | 得到什么 | 适合 |
 | --- | --- | --- | --- |
 | **A. 插件版** | Illustrator SDK（本机 `D:\AI2023SDK`） | 常驻菜单的 `AiSmartGroup.aip`，**已经编好了** | 想固定在菜单里、给别人分发 |
-| **B. 脚本版** | 什么都不用装 | `script/SmartGroup.jsx` | 临时用；或插件装不上时兜底 |
 
-两条路是同一套算法（`SGClusterRects` 与 `sg::ClusterRects` 逐行对应），效果一致。
+算法核心在 `src/Algo.h`（纯 C++，不依赖 SDK，可以单独编译测试）；插件只是把选择和建组接到 Illustrator 上。
 
 ### A. 插件版：`bin\Release\AiSmartGroup.aip` 已经编好
 
@@ -27,7 +28,8 @@
 
 1. 双击 `install_aip.bat`（会自己申请管理员权限），把 aip 复制进
    `C:\Program Files\Adobe\Adobe Illustrator 2023\Plug-ins\`；
-2. 重启 Illustrator，菜单在 **窗口 → 实用程序 → 智能群组**。
+2. 重启 Illustrator，菜单在 **窗口 → 实用程序 → 兰雅智能群组**，
+   里面第一项是 **群组面板**（AI 原生浮动面板，可停靠），其余是对话框式命令。
 
 要重新编译（改了代码之后）：
 
@@ -38,22 +40,14 @@ build_cl.bat "D:\AI2023SDK"
 `build_cl.bat` 直接用 `cl.exe`，**不需要 Visual Studio**（用本机的 `C:\MSVC2022`）；
 装了完整 VS2022 的话也可以用 `build_aip.bat` 走 MSBuild。
 
-### B. 脚本版：装不上插件时用它
-
-1. Illustrator 里 **文件 → 脚本 → 其它脚本…**，选中 `script/SmartGroup.jsx`；
-2. 想固定到菜单：双击 `script/install_jsx.bat`，之后 **文件 → 脚本 → SmartGroup** 直接点。
-
-和插件版的差别：撤销粒度是"一组一步"（插件是整个命令一步）；没有"按上次容差直接执行"，
-每次都会弹参数框。预览容差框、同图层分组、参数记忆都有。
-
 ## 1. 功能
 
 | 菜单项 | 说明 |
 | --- | --- |
+| **群组面板** | 打开 AI 原生浮动面板：容差、单位、四个选项、一键「智能群组」，结果直接显示在面板里 |
 | 智能群组… | 弹参数对话框（容差、单位、选项），然后执行 |
 | 按上次容差再群组 | 不弹框，直接用上次的参数，适合连续处理 |
-| 预览容差框… | 把每个对象"外扩后的框"画成描边矩形，直观看到谁会和谁并到一起（对应 CDR 版的 `BBox_DrawRectangle`）|
-| 关于 智能群组 | 版本信息 |
+| 关于 兰雅智能群组 | 版本信息 |
 
 菜单位置：**窗口 → 实用程序 → 智能群组**（装不上时插件会自动退化为自建菜单组，见 §6）。
 
@@ -80,15 +74,14 @@ AiSmartGroup/
 ├── build_aip.bat                     一键编译（走 MSBuild，需要 VS2022）
 ├── install_aip.bat                   ★ 装进 AI 的 Plug-ins（自动提权）
 ├── bin/Release/AiSmartGroup.aip       ★ 已编好的插件
-├── script/
-│   ├── SmartGroup.jsx                脚本版，功能等价，不需要 SDK
-│   └── install_jsx.bat               装进 AI 的“文件 → 脚本”菜单
 ├── src/
 │   ├── Algo.h / Algo.cpp             ★ 核心算法，纯 C++，不依赖 SDK，可单独编译测试
 │   ├── Plugin.h                      全局声明、选项结构、提示框
 │   ├── Plugin.cpp                    PluginMain / 启动关闭 / 菜单安装 / 菜单分发 / DllMain
 │   ├── Suites.h / Suites.cpp         AI 各 suite 指针的定义与 Acquire/Release
-│   ├── SmartGroup.cpp                ★ 主命令：取选择、取外框、聚类、建组、预览框
+│   ├── SmartGroup.cpp                ★ 主命令：取选择、取外框、聚类、建组
+│   ├── Panel.h / Panel.cpp           ★ AI 原生面板（AIPanelSuite）+ 面板上的动作
+│   ├── PanelUI.h / PanelUI.cpp       面板内容区自绘（纯 Win32，不依赖 SDK，可离线截图）
 │   ├── Commands.h                    命令声明
 │   └── OptionsDialog.h / .cpp        参数对话框（Win32）+ 注册表读写
 ├── res/
@@ -102,6 +95,7 @@ AiSmartGroup/
 └── test/
     ├── algo_test.cpp                 算法自测（对照暴力实现 + 规模测试）
     ├── jsx_algo_test.js              JSX 版算法自测（node test/jsx_algo_test.js）
+    ├── panel_preview.cpp             面板版式离线预览（渲染成 panel_*.bmp）
     └── sdkstub/IllustratorSDK.h      离线语法检查用的桩头文件（不是真 SDK）
 ```
 
@@ -274,7 +268,7 @@ v1.0 是"编译通过但没人真点过菜单"的版本，装上之后点了没�
 | --- | --- | --- | --- |
 | 1 | 菜单父组用了 `kOtherPalettesMenuGroup`，它等于 `kToolPalettesMenuGroup` = **"Tool Palettes"** —— 这个组根本不在菜单栏里 | 菜单项加进去了，但**用户永远看不到**，表现就是"插件没反应" | 改成 `kWindowUtilsMenuGroup`（窗口 → 实用程序），失败再退到 `kHelpMenuGroup` / `kAboutMenuGroup`，每次尝试都写日志 |
 | 2 | 建组后不校验结果：`ReorderArt` 失败（跨图层、锁定、隔离模式）时只留下一个**空群组**，空组在画布上完全看不见 | 看起来"什么都没发生"，且没有任何提示 | 建组后用 `GetArtFirstChild/GetArtSibling` 数组成员数，不足 2 就把成员放回原位、删掉空组，并在统计里报失败数 |
-| 3 | 大量 `return kNoErr` 的静默失败（套件为空、建组失败、`showReport` 被关掉时更是彻底沉默） | 无从排查 | 新增 `SGLog()`，所有失败点写 `%TEMP%\AiSmartGroup.log`；组数为 0 或有失败时**强制**弹统计；新增菜单项「诊断信息…」 |
+| 3 | 大量 `return kNoErr` 的静默失败（套件为空、建组失败、`showReport` 被关掉时更是彻底沉默） | 无从排查 | 新增 `SGLog()`，所有失败点写 `%TEMP%\AiSmartGroup.log`；组数为 0 或有失败时**强制**弹统计（当时的「诊断信息…」菜单项已在 v1.2.0 移除，排查改成看日志）|
 | 4 | AI 的群组不能跨图层，v1.0 却把一个簇里的成员硬塞进同一个组 | 跨图层的成员 `ReorderArt` 必然失败 → 回到问题 2 | 一律按图层分桶聚类、按图层建组；一个簇跨了图层就拆成多组，并在统计里提示 |
 | 5 | 群组内部堆叠顺序按"选择集顺序"排，而选择集顺序 ≠ 绘制顺序 | 群组后前后关系会乱 | 先用 `LayerArtSet()` 取图层内文档顺序，再按"下 → 上"依次 `ReorderArt(..., kPlaceInsideOnTop, group)` |
 | 6 | 默认容差 0.0 | 对象看着挨着、实际不重叠 → 0 组，"像没反应" | 默认改成 1.0 mm（脚本版本来就是这个默认值） |
@@ -282,8 +276,7 @@ v1.0 是"编译通过但没人真点过菜单"的版本，装上之后点了没�
 
 ### 现在的排错方式
 
-不管出什么事，先点 **智能群组 → 诊断信息…**，它会列出：文档是否打开、选中几个对象、
-分布在几个图层、各套件指针是否正常、日志路径。日志在：
+不管出什么事，先看日志 —— 面板右上角的弹出菜单里有「打开日志文件」，日志在：
 
 ```
 %TEMP%\AiSmartGroup.log
@@ -539,3 +532,179 @@ AIAPI AIErr (*GetArtTransformBounds) ( AIArtHandle art, AIRealMatrix *transform,
 1. 找一张**带剪切蒙版**的图：蒙板外的图形很长但被裁掉了 → 插件不该再把它和远处对象并在一起；
 2. 找一个群组，里面用 `Ctrl+5` 把某个方块转成辅助线 → 分组时该群组的外框应覆盖到辅助线；
 3. 打开统计，看「其中 N 个对象的外框因辅助线而变大」这一行的 N 是否符合预期。
+
+## 13. v1.1.0 改了什么（辅助线尺寸修复 + AI 原生浮动面板）
+
+### 13.1 bug 修复：矩形 / 圆转成辅助线后，外框尺寸不对
+
+现象：客户把矩形、圆、路径（甚至整组）用 `视图 → 辅助线 → 建立辅助线`（Ctrl+5）
+转成辅助线，插件给它们算出来的外框偏大、偏小、甚至为 0，
+于是"该并的没并、不该并的并了"。
+
+原因：转成辅助线之后它仍然是路径对象。SDK 原文（`AIPath.h`）：
+
+```
+Some paths are also used as guides. In all other respects they are paths,
+with the same contents and attributes.
+```
+
+但两个边界接口对辅助线的口径不一致：
+
+- `kVisibleBounds` 把辅助线当成"没有画任何东西"，常常返回空框；
+- 退到 `kControlBounds` 又会把描边/效果算进去，或者拿到没有刷新的旧缓存。
+
+v1.0.5 的取框顺序是"先可见框、空了再退几何框"，这两条对辅助线都不靠谱。
+
+现在（`src/SmartGroup.cpp` → `SGGetArtRect` 的第 ⓪ 步）：
+
+1. 用 `AIPathSuite::GetPathGuide()` 判断是不是辅助线 —— 这是官方接口，
+   "物件转成的辅助线"同样返回 true；群组/复合路径会递归看里面有没有辅助线。
+2. 只要有辅助线就**不再问 SDK 要框**，自己按路径几何算：
+
+   - 三次贝塞尔用**真实极值**（解 `B'(t)=0` 的二次方程），不是控制点包围盒，
+     所以圆、椭圆、圆弧不会被放大；
+   - 组 / 复合路径递归到叶子取并集；
+   - 叶子不是路径（文字、位图、符号）时退回 SDK 边界，保证"辅助线 + 图片"的组不漏图片；
+   - 对象同时还挂着剪切蒙版时，再用蒙板自己的框收一道。
+
+3. 选项里取消"辅助线计入外框"时，容器里的辅助线会被跳过（等于老行为）；
+   但对象**自己**就是辅助线时始终按它自己的几何量 —— 否则它的尺寸是 0，压根没法参与比较。
+
+怎么确认生效：日志里每个含辅助线的对象会多一行，把"自己算的框"和 SDK 三种口径并排放：
+
+```
+bounds: art 0000020... guide geometry [..] (sdk visible=1[..] noguide=0[..] control=1[..] self=0)
+```
+
+统计框里也会写「含辅助线的 N 个对象按路径几何算」，N 就是走了这条新路径的对象数。
+
+### 13.2 新功能：AI 原生浮动面板
+
+菜单 **窗口 → 实用程序 → 兰雅智能群组 → 群组面板**（也可以再点一次收起）。
+
+面板不是"用 Win32 仿 AI 的窗口"，而是 SDK 的 `AIPanelSuite` 建的真面板：
+
+| 部分 | 由谁画 | 说明 |
+| --- | --- | --- |
+| 面板外框 / 标题 / 折叠 / 停靠 / 关闭按钮 | Illustrator | 和 2023 自带面板完全一致，深浅色自动跟主题 |
+| 内容区 | 插件（`src/PanelUI.cpp` 自绘） | 一个普通的子窗口，GDI 画圆角按钮、勾选框、输入框边框 |
+| 右上角弹出菜单 | `AIPanelFlyoutMenuSuite` | 参数设置 / 打开日志 / 恢复默认 / 关于 |
+
+面板上能做的事：
+
+- 容差输入（`↑`/`↓` 微调 0.1，按住 Shift 是 1；回车直接执行）+ mm/pt 切换；
+- 四个选项（同图层 / 选中结果 / 显示统计 / 辅助线计入外框）改了立刻存注册表，
+  菜单命令和面板永远共用同一份参数；
+- 蓝色主按钮「智能群组」：跑完把结果写在下方状态区（对象数、组数、容差、辅助线数、耗时），
+  不再弹统计框；
+- 面板被关闭（点 ×）只是隐藏，再点菜单秒开；AI 退出时插件会
+  `AIPanelSuite::Destroy()` 把面板和弹出菜单一起销毁（靠 `kAIApplicationShutdownNotifier`），
+  不会在窗口菜单里留空壳。
+
+配色来自 `AIUIThemeSuite::GetUIThemeColor(kAIUIThemeSelectorPanel, ...)`，
+AI 切换界面亮度时会收到 `kAIUIBrightnessChangedNotifier` 自动重绘，深色/浅色都对。
+
+### 13.3 面板版式怎么自测（不用装进 Illustrator）
+
+`PanelUI` 这一层刻意不引用任何 SDK 符号，所以能单独渲染成图片检查：
+
+```bat
+cl /nologo /EHsc /MD /O2 /utf-8 test\panel_preview.cpp src\PanelUI.cpp ^
+   /Fetest\panel_preview.exe user32.lib gdi32.lib comctl32.lib
+test\panel_preview.exe
+```
+
+会输出 `panel_dark.bmp` / `panel_light.bmp`，看版式、间距、有没有裁字。
+本机已经跑过：深色 268×280、浅色 244×252（面板最小尺寸）都不裁字、不重叠。
+
+### 13.4 这一版验证到哪一步
+
+- `build_cl.bat "D:/AI2023SDK"` 真 SDK 编译通过（无警告），产物 `bin\Release\AiSmartGroup.aip`；
+- 版本资源：`1.1.0.0`，`CompanyName=兰雅 lyvba.com`；
+- 面板版式用 `test\panel_preview.exe` 渲染成 bmp 逐张看过（深浅色 / 最小尺寸）；
+- **没做**：在 Illustrator 里真点面板（本机对 `Program Files\...\Plug-ins` 没有写权限，
+  需要你双击 `install_aip.bat` 提权安装）。装好后请重点确认三件事：
+  1. 窗口菜单里能开出面板，拖动/停靠/折叠正常，AI 切深浅色后颜色跟着变；
+  2. 面板上点「智能群组」能正常分组，状态区有数字，撤销一步能整体回退；
+  3. 找几个 `Ctrl+5` 转成辅助线的矩形/圆，分组时它们的外框应该正好等于图形本身。
+
+## 14. v1.2.0 改了什么（面板里点了没反应 + 去掉预览/诊断 + 面板改名）
+
+### 14.1 「控制面板」改名为「群组面板」
+
+菜单项、安装提示、文档统一改成 **群组面板**。面板在 AI 里的标题仍然是「兰雅智能群组」，
+内部标识（`com.lyvba.smartgroup.panel`）没动，所以旧版装过的用户不会多出一个重复面板。
+
+### 14.2 删掉了「预览容差框」和「诊断」
+
+面板上的两个次按钮、面板右上角弹出菜单里的两项、以及主菜单里的两个菜单项**全部移除**，
+对应的命令实现（`SGCmdPreviewBoxes` / `SGCmdDiagnostics`）和只给它用的
+`SGCreateRectArt()` 也一起删了 —— 不留"菜单没了、代码还在"的死角。
+
+排查问题改为看日志：面板弹出菜单 → **打开日志文件**。
+
+### 14.3 修复：面板里点「智能群组」没反应
+
+**现象**：从菜单跑完全正常，在面板里点同一个按钮却什么都不发生 —— 不建组、不提示，
+状态区也停在原来那句话。勾选框倒是能正常点。
+
+**日志证据**（`%TEMP%\AiSmartGroup.log`，同一台机器、同一个文档）：
+
+```
+[13:56:25] menu click: item=0000024B23B2B4D0 ...
+[13:56:25] selection: raw=11 top-level=1 expanded=1(final items=10)     ← 菜单里正常
+[13:56:25] done: items=10 groups=2 solo=2 ...
+
+[13:56:53] ---- 智能群组 start (dialog=0, panel=1) ----                   ← 面板里
+[13:56:53] SelectedArtSet/CountArtSet failed (err 1146045247)              ← 1146045247 = 'DOC?'
+[13:56:53] selection: raw=0 top-level=0 expanded=0(final items=0)
+```
+
+`1146045247` 就是 `kNoDocumentErr`（`AITypes.h` 里的 `'DOC?'`）。也就是说：
+**面板按钮是被操作系统直接叫起来的，这时候 Illustrator 没有建立应用上下文**，
+`sAIDocument->GetDocument()` 失败、`sAIArtSet->SelectedArtSet()` 也跟着失败，
+插件拿到的"选择"永远是 0 个 → 走到"至少需要 2 个对象"的分支，看起来就是没反应。
+
+这不是猜的，SDK 在 `AIContext.h` 里写得很清楚：
+
+> Most plug-ins don't need to use these functions, because Illustrator manages the context.
+> In rare situations, however, a plug-in may need to make changes to the context. For example,
+> **if a plug-in is called directly by the operating system, Illustrator has not established the
+> context. If the plug-in wants to make SDK calls in response, it should use `PushAppContext()`
+> and `PopAppContext()`.**
+
+**修法**（`src/Panel.cpp` → `SGAppContextScope`）：
+
+```cpp
+{
+    SGAppContextScope ctx("smart group");   // 必要时 PushAppContext(gPluginRef, &ctx)
+    SGRunSmartGroup(false, &summary);       // 这时 GetDocument / SelectedArtSet 都正常
+}                                           // 析构里 PopAppContext
+```
+
+- 已经有**有效**上下文（能取到文档）时不重复压栈；有上下文却取不到文档（坏上下文）照样自己建一个；
+- 套件缺失 / Push 失败都会写日志，不会静默降级；
+- 上下文同时也是"一步可撤销操作"的作用域，所以面板里建组和菜单里一样，**一次 Ctrl+Z 整体回退**。
+
+顺带加的兜底：`SGRunSmartGroup` 开头先确认有文档，没有就明确说
+「没有打开的文档。请先打开或新建一个文档，再执行。」，不再用"当前选中 0 个"糊过去。
+
+### 14.4 这一版怎么验证的
+
+- `build_cl.bat` 真 SDK 编译通过（无警告），产物 `bin\Release\AiSmartGroup.aip`（v1.2.0，PiPL OK）；
+- 面板版式：`test\panel_preview.exe` 重新渲染 —— 深色 268×280、浅色 244×252（新的最小尺寸），
+  没有裁字与重叠（次按钮去掉后状态区自动上移，尺寸也跟着收紧了）；
+- 交互自测 6 项全过（勾选框、单位切换、主按钮、回车解析、非法输入回落）；
+- 参数对话框：`test\dlgtest.exe` 复量，控件仍不越界、中文正常；
+- **需要你确认**（本机对 `Program Files\...\Plug-ins` 没有写权限，装不了）：
+  双击 `install_aip.bat` → 重启 Illustrator → 在面板里点一次「智能群组」，
+  日志里应该出现：
+
+  ```
+  panel: pushed app context for "smart group" (ctx=...)
+  selection: raw=N top-level=M expanded=... (final items=K)
+  done: items=K groups=... failed=0 ...
+  panel: popped app context (smart group)
+  ```
+
+  有这几行就说明选择真的读到了；状态区也会显示「N 个对象 → X 组 …」。

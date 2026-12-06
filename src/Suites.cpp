@@ -15,6 +15,11 @@ extern "C" {
     AIPathSuite*      sAIPath      = nullptr;
     AIPathStyleSuite* sAIPathStyle = nullptr;
     AILayerSuite*     sAILayer     = nullptr;
+    AIAppContextSuite* sAIAppContext = nullptr;
+    AIPanelSuite*     sAIPanel     = nullptr;
+    AIPanelFlyoutMenuSuite* sAIPanelFlyoutMenu = nullptr;
+    AIUIThemeSuite*   sAIUITheme   = nullptr;
+    AINotifierSuite*  sAINotifier  = nullptr;
 }
 
 #define SG_ACQUIRE(name, ver, ptr)                                          \
@@ -24,7 +29,7 @@ extern "C" {
         if (_e != kNoErr) { (ptr) = nullptr; return (ASErr)_e; }             \
     } while (0)
 
-// 可选套件：拿不到不算失败（例如预览框用的 Path/PathStyle、统计用的 Undo），
+// 可选套件：拿不到不算失败（例如 Path/PathStyle、统计用的 Undo），
 // 相关功能自己判空跳过。避免某个套件版本对不上就让整个插件启动失败。
 #define SG_ACQUIRE_SOFT(name, ver, ptr)                                     \
     do {                                                                    \
@@ -51,6 +56,13 @@ ASErr SGAcquireSuites(SPBasicSuite* basic)
     SG_ACQUIRE_SOFT(kAIPathSuite,      kAIPathSuiteVersion,      sAIPath);
     SG_ACQUIRE_SOFT(kAIPathStyleSuite, kAIPathStyleSuiteVersion, sAIPathStyle);
     SG_ACQUIRE_SOFT(kAILayerSuite,     kAILayerSuiteVersion,     sAILayer);
+    // 应用上下文：面板里的命令靠它拿到“当前文档”，拿不到面板就会“点了没反应”
+    SG_ACQUIRE_SOFT(kAIAppContextSuite, kAIAppContextSuiteVersion, sAIAppContext);
+    // 面板相关的套件都是“有就更好”：老版本 AI / 受限环境拿不到也不该让插件失效
+    SG_ACQUIRE_SOFT(kAIPanelSuite,     kAIPanelSuiteVersion,     sAIPanel);
+    SG_ACQUIRE_SOFT(kAIPanelFlyoutMenuSuite, kAIPanelFlyoutMenuSuiteVersion, sAIPanelFlyoutMenu);
+    SG_ACQUIRE_SOFT(kAIUIThemeSuite,   kAIUIThemeSuiteVersion,   sAIUITheme);
+    SG_ACQUIRE_SOFT(kAINotifierSuite,  kAINotifierSuiteVersion,  sAINotifier);
 
     return kNoErr;
 }
@@ -76,6 +88,16 @@ void SGEnsureOptionalSuites()
         SG_ACQUIRE_SOFT(kAIPathStyleSuite, kAIPathStyleSuiteVersion, sAIPathStyle);
     if (!sAILayer)
         SG_ACQUIRE_SOFT(kAILayerSuite, kAILayerSuiteVersion, sAILayer);
+    if (!sAIAppContext)
+        SG_ACQUIRE_SOFT(kAIAppContextSuite, kAIAppContextSuiteVersion, sAIAppContext);
+    if (!sAIPanel)
+        SG_ACQUIRE_SOFT(kAIPanelSuite, kAIPanelSuiteVersion, sAIPanel);
+    if (!sAIPanelFlyoutMenu)
+        SG_ACQUIRE_SOFT(kAIPanelFlyoutMenuSuite, kAIPanelFlyoutMenuSuiteVersion, sAIPanelFlyoutMenu);
+    if (!sAIUITheme)
+        SG_ACQUIRE_SOFT(kAIUIThemeSuite, kAIUIThemeSuiteVersion, sAIUITheme);
+    if (!sAINotifier)
+        SG_ACQUIRE_SOFT(kAINotifierSuite, kAINotifierSuiteVersion, sAINotifier);
 }
 
 #define SG_RELEASE(name, ver, ptr)     \
@@ -88,6 +110,11 @@ void SGEnsureOptionalSuites()
 
 void SGReleaseSuites()
 {
+    SG_RELEASE(kAINotifierSuite,  kAINotifierSuiteVersion,  sAINotifier);
+    SG_RELEASE(kAIUIThemeSuite,   kAIUIThemeSuiteVersion,   sAIUITheme);
+    SG_RELEASE(kAIPanelFlyoutMenuSuite, kAIPanelFlyoutMenuSuiteVersion, sAIPanelFlyoutMenu);
+    SG_RELEASE(kAIPanelSuite,     kAIPanelSuiteVersion,     sAIPanel);
+    SG_RELEASE(kAIAppContextSuite, kAIAppContextSuiteVersion, sAIAppContext);
     SG_RELEASE(kAILayerSuite,     kAILayerSuiteVersion,     sAILayer);
     SG_RELEASE(kAIPathStyleSuite, kAIPathStyleSuiteVersion, sAIPathStyle);
     SG_RELEASE(kAIPathSuite,      kAIPathSuiteVersion,      sAIPath);

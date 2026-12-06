@@ -55,11 +55,15 @@ for %%F in ("%TARGET%") do echo  Size     : %%~zF bytes
 echo.
 echo  Restart Illustrator, then the menu is at:
 echo     Window ^> Utilities ^> 兰雅智能群组     ^(窗口 ^> 实用程序 ^> 兰雅智能群组^)
+
+echo.
+
+echo   First item inside is ^"群组面板^" ^(the floating panel^); the rest are dialog commands.
 echo.
 echo  作者 兰雅 · lyvba.com
 echo.
-echo  If nothing shows up there, open the menu item "诊断信息..." (it also
-echo  writes %%TEMP%%\AiSmartGroup.log) and send that log back.
+echo  If nothing works, every run appends to %%TEMP%%\AiSmartGroup.log
+echo  (open it from the panel flyout menu) and send that log back.
 echo.
 pause
 exit /b 0

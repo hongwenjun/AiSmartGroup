@@ -8,6 +8,12 @@
 #define SG_SUITES_H
 
 #include "IllustratorSDK.h"
+// 面板 / 主题 / 通知器 / 应用上下文这几个套件不在 IllustratorSDK.h 的总头里，
+// 要单独 include
+#include "AIPanel.h"
+#include "AIUITheme.h"
+#include "AINotifier.h"
+#include "AIContext.h"
 // ai::UnicodeString 的实现由 SDK 以源码形式提供（IAIUnicodeString.cpp），
 // 但它内部要通过 sAIUnicodeString 套件指针转发，所以必须先拿到这个套件。
 #include "AIUnicodeString.h"
@@ -21,9 +27,16 @@ extern "C" {
     extern AIMenuSuite*      sAIMenu;       // 菜单
     extern AIUndoSuite*      sAIUndo;       // 撤销事务文本
     extern AIDocumentSuite*  sAIDocument;   // 文档：同步/重绘
-    extern AIPathSuite*      sAIPath;       // 路径：画预览框
-    extern AIPathStyleSuite* sAIPathStyle;  // 路径外观：预览框的描边
-    extern AILayerSuite*     sAILayer;      // 图层：诊断信息用
+    extern AIPathSuite*      sAIPath;       // 路径：备用（读路径段由 Art 套件完成）
+    extern AIPathStyleSuite* sAIPathStyle;  // 路径外观：备用
+    extern AILayerSuite*     sAILayer;      // 图层：备用
+    // 应用上下文：建立“当前文档 / 当前视图 / 一个可撤销操作”的作用域。
+    // 面板按钮是操作系统直接调过来的，那时 AI 没有建立上下文，必须自己 Push。
+    extern AIAppContextSuite* sAIAppContext;
+    extern AIPanelSuite*     sAIPanel;      // 面板：AI 原生浮动面板
+    extern AIPanelFlyoutMenuSuite* sAIPanelFlyoutMenu;  // 面板右上角的弹出菜单
+    extern AIUIThemeSuite*   sAIUITheme;    // 主题配色：面板跟着 AI 的深浅色走
+    extern AINotifierSuite*  sAINotifier;   // 通知：主题变化重绘、退出时销毁面板
 }
 
 ASErr SGAcquireSuites(SPBasicSuite* basic);

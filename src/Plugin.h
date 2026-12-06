@@ -19,8 +19,8 @@
 
 //------------------------------ 基本信息 -----------------------------------
 #define SG_PLUGIN_NAME        "LanYa Smart Group (兰雅智能群组)"
-#define SG_PLUGIN_VERSION     "1.0.5"
-#define SG_PLUGIN_VERSION_W   L"1.0.5"
+#define SG_PLUGIN_VERSION     "1.2.0"
+#define SG_PLUGIN_VERSION_W   L"1.2.0"
 
 //------------------------------ 作者信息 -----------------------------------
 #define SG_PLUGIN_AUTHOR      "兰雅"
@@ -44,9 +44,8 @@ extern HINSTANCE         gInstance;      // DLL 模块句柄（对话框要用�
 
 extern AIMenuItemHandle  gMenuSmartGroup;   // 智能群组…（带参数对话框）
 extern AIMenuItemHandle  gMenuRepeat;       // 按上次容差再群组
-extern AIMenuItemHandle  gMenuPreview;      // 预览容差框
+extern AIMenuItemHandle  gMenuPanel;        // 群组面板（AI 原生浮动面板）
 extern AIMenuItemHandle  gMenuAbout;        // 关于
-extern AIMenuItemHandle  gMenuDiag;         // 诊断信息
 
 //------------------------------ 参数 ---------------------------------------
 struct SGOptions {

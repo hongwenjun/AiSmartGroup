@@ -14,6 +14,7 @@
 #include "Suites.h"
 #include "Commands.h"
 #include "Algo.h"
+#include "BezierBounds.h"
 #include "OptionsDialog.h"
 
 #include <algorithm>
@@ -86,6 +87,24 @@ void SGSayf(const wchar_t* fmt, ...)
     va_start(ap, fmt);
     _vsnwprintf_s(buf, _countof(buf), _TRUNCATE, fmt, ap);
     va_end(ap);
+    ::MessageBoxW(SGMainWindow(), buf, SG_PLUGIN_TITLE_W,
+                  MB_OK | MB_ICONINFORMATION);
+}
+
+// 面板调用时（summary != nullptr）不弹框，把话写进状态区；
+// 菜单调用时（summary == nullptr）照旧弹框。
+void SGTell(std::wstring* summary, const wchar_t* fmt, ...)
+{
+    wchar_t buf[1024] = { 0 };
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf_s(buf, _countof(buf), _TRUNCATE, fmt, ap);
+    va_end(ap);
+
+    if (summary) {
+        *summary = buf;
+        return;
+    }
     ::MessageBoxW(SGMainWindow(), buf, SG_PLUGIN_TITLE_W,
                   MB_OK | MB_ICONINFORMATION);
 }
@@ -363,12 +382,14 @@ ASErr SGCollectSelection(std::vector<AIArtHandle>& items,
 //      才会排除，而 GetArtBounds 恰好就是这么干的。
 //
 // 所以这里的三级取框：
-//   ① kVisibleBounds                     蒙板裁剪 + 含辅助线（默认，用户要的）
+//   ⓪ 子树里有辅助线                      自己按路径几何算（v1.0.6）：
+//                                        贝塞尔真实极值 + 子对象并集，见下面
+//                                        “辅助线（Guide）对象的外框”一节。
+//                                        SDK 的框对辅助线口径不一致，量出来会错。
+//   ① kVisibleBounds                     蒙板裁剪 + 含辅助线（普通对象）
 //                                        且对“剪切蒙版组”再用蒙板自己的框兜一道：
 //                                        可见框比蒙板框还大就取交集（见 SGClipMaskRect）
-//   ② kControlBounds                     可见框为空时退到几何框（忽略蒙板/描边，
-//                                        辅助线仍在里面，保证“只装着辅助线的
-//                                        群组”也能拿到真实的边界）
+//   ② kControlBounds                     可见框为空时退到几何框（忽略蒙板/描边）
 //   ③ GetArtBounds                       最后的兼容兜底
 //----------------------------------------------------------------------------
 
@@ -377,6 +398,7 @@ struct SGRectStats {
     int visible       = 0;   // ① 蒙板可见边界
     int control       = 0;   // ② 几何边界兜底（可见框为空）
     int legacy        = 0;   // ③ 老接口兜底
+    int guideGeometry = 0;   // ⓪ 含辅助线 → 按路径几何自己算的
     int guideAffected = 0;   // 含 / 不含辅助线的结果不同 → 确实吃到了辅助线
     int maskClipped   = 0;   // 可见框比蒙板还大，被蒙板框裁掉过 → 蒙板规则真的生效
 };
@@ -485,10 +507,216 @@ bool SGClipMaskRect(AIArtHandle art, sg::Rect& out, int* maskCount = nullptr)
     return true;
 }
 
+//----------------------------------------------------------------------------
+// 辅助线（Guide）对象的外框
+//
+// v1.1.0 修掉的 bug：客户把矩形、圆、路径（甚至整组）用“建立辅助线”
+// （View > Guides > Make Guides / Ctrl+5）转成辅助线后，插件量出来的尺寸不对。
+//
+// 原因：转成辅助线之后它还是 kPathArt —— AIPath.h 的原文是
+//   “Some paths are also used as guides. In all other respects they are paths,
+//    with the same contents and attributes.”
+// 但边界接口对辅助线的口径不一致：
+//   · kVisibleBounds 认为辅助线“没有画东西”，常常给回一个空框；
+//   · 退到 kControlBounds 又会把描边/效果算进去，或者干脆沿用旧缓存，
+//     于是框会偏大、偏小、甚至偏成 0 —— 这三种都表现为“尺寸不对”。
+//
+// 用户眼里的“辅助线大小”就是那条线的几何范围（辅助线没有填充、
+// 屏幕上用 1px 细线画）。所以这里不再问 SDK 要框，而是自己按路径段算：
+//   · 三次贝塞尔用真实极值（解 B'(t)=0），不是控制点包围盒 ——
+//     圆、椭圆、弧都不会被放大；
+//   · 组 / 复合路径递归到叶子取并集；
+//   · 非路径叶子（文字、位图、符号…）没有几何数据，退回 SDK 边界，
+//     保证“一组里既有辅助线又有图片”时不会漏掉图片。
+//
+// 是不是辅助线用 AIPathSuite::GetPathGuide() 判定 —— 那是官方接口，
+// 对“物件转成的辅助线”同样返回 true。
+//----------------------------------------------------------------------------
+
+// 一条路径是不是辅助线：1 = 是，0 = 不是，-1 = 问不出来（套件缺失/不是路径）
+int SGPathGuideFlag(AIArtHandle path)
+{
+    if (!sAIPath || !path || !sAIPath->GetPathGuide) return -1;
+
+    AIBoolean isGuide = false;
+    if (sAIPath->GetPathGuide(path, &isGuide) != kNoErr) return -1;
+    return isGuide ? 1 : 0;
+}
+
+// 这棵子树里有没有辅助线：1 = 有，0 = 没有，-1 = 看不出来
+// 群组里“只有辅助线”的情况（用户把整组转成辅助线）也能被认出来。
+int SGArtGuideState(AIArtHandle art, int depth = 0)
+{
+    if (!sAIArt || !art || depth > 16) return -1;
+
+    short type = kUnknownArt;
+    if (sAIArt->GetArtType(art, &type) != kNoErr) return -1;
+
+    if (type == kPathArt) return SGPathGuideFlag(art);
+
+    std::vector<AIArtHandle> kids;
+    SGCollectChildren(art, kids);
+    if (kids.empty())
+        return (type == kCompoundPathArt) ? SGPathGuideFlag(art) : 0;
+
+    bool any = false;
+    for (AIArtHandle k : kids) {
+        if (SGArtGuideState(k, depth + 1) == 1) { any = true; break; }
+    }
+    return any ? 1 : 0;
+}
+
+// 把一个矩形并进 acc（any 标记 acc 是否已经有值）
+inline bool SGUnionRect(sg::Rect& acc, bool& any, const sg::Rect& r)
+{
+    if (sg::Width(r) < 0.0 || sg::Height(r) < 0.0) return false;
+    sg::bez::UnionPoint(acc, any, r.left,  r.bottom);
+    sg::bez::UnionPoint(acc, any, r.right, r.top);
+    return true;
+}
+
+// 一条路径的几何外框（AI 坐标，单位 pt）
+bool SGPathGeometryRect(AIArtHandle path, sg::Rect& out)
+{
+    if (!sAIPath || !path) return false;
+
+    ai::int16 count = 0;
+    if (sAIPath->GetPathSegmentCount(path, &count) != kNoErr || count <= 0) return false;
+
+    std::vector<AIPathSegment> seg(static_cast<size_t>(count));
+    if (sAIPath->GetPathSegments(path, 0, count, seg.data()) != kNoErr) return false;
+
+    AIBoolean closed = false;
+    const bool isClosed = (sAIPath->GetPathClosed(path, &closed) == kNoErr) && closed;
+
+    sg::Rect acc;
+    bool any = false;
+
+    // 端点（也覆盖只有一个点的退化路径）
+    for (ai::int16 i = 0; i < count; ++i)
+        sg::bez::UnionPoint(acc, any, seg[i].p.h, seg[i].p.v);
+
+    // 每段三次贝塞尔：端点 + B'(t)=0 处的极值（精确，不是控制点包围盒）
+    const ai::int16 last = isClosed ? count : static_cast<ai::int16>(count - 1);
+    for (ai::int16 i = 0; i < last; ++i) {
+        const AIPathSegment& s0 = seg[i];
+        const AIPathSegment& s1 = seg[(i + 1) % count];
+
+        sg::bez::AddSegment(acc, any,
+                            s0.p.h,   s0.p.v,
+                            s0.out.h, s0.out.v,
+                            s1.in.h,  s1.in.v,
+                            s1.p.h,   s1.p.v);
+    }
+
+    if (!any) return false;
+    sg::Normalize(acc);
+    out = acc;
+    return true;
+}
+
+// 非路径叶子的边界（文字、位图、符号、网格…）
+// 路径一律不在这里兜：路径的框由几何算，算不出来（比如选项要求跳过辅助线）
+// 就表示这个叶子不参与，不能又退回 SDK 把辅助线算回来。
+bool SGLeafSdkBounds(AIArtHandle art, sg::Rect& out)
+{
+    short type = kUnknownArt;
+    if (sAIArt->GetArtType(art, &type) == kNoErr && type == kPathArt) return false;
+
+    if (SGTryArtBounds(art, kVisibleBounds, out) && !SGIsEmptyRect(out)) return true;
+    if (SGTryArtBounds(art, kControlBounds, out) && !SGIsEmptyRect(out)) return true;
+    return false;
+}
+
+// 几何外框：路径取贝塞尔极值，容器取子对象并集。
+// includeGuides = false 时跳过辅助线叶子（等于选项里“不计入辅助线”）。
+bool SGGeometryRect(AIArtHandle art, sg::Rect& out, bool includeGuides, int depth = 0)
+{
+    if (!sAIArt || !art || depth > 16) return false;
+
+    short type = kUnknownArt;
+    if (sAIArt->GetArtType(art, &type) != kNoErr) return false;
+
+    if (type == kPathArt) {
+        if (!includeGuides && SGPathGuideFlag(art) == 1) return false;
+        return SGPathGeometryRect(art, out);
+    }
+
+    std::vector<AIArtHandle> kids;
+    SGCollectChildren(art, kids);
+    if (kids.empty()) return false;      // 文字/位图这类没有路径段可走
+
+    sg::Rect acc;
+    bool any = false;
+
+    for (AIArtHandle k : kids) {
+        sg::Rect kr;
+        if (SGGeometryRect(k, kr, includeGuides, depth + 1)) {
+            SGUnionRect(acc, any, kr);
+        } else if (SGLeafSdkBounds(k, kr)) {
+            SGUnionRect(acc, any, kr);   // 叶子不是路径，退回 SDK 框
+        }
+    }
+
+    if (!any) return false;
+    sg::Normalize(acc);
+    out = acc;
+    return true;
+}
+
 // 取外框（AI 坐标：Y 向上，单位 pt）。stats 可为 nullptr。
 bool SGGetArtRect(AIArtHandle art, sg::Rect& r, SGRectStats* stats = nullptr)
 {
     if (!sAIArt || !art) return false;
+
+    // ---- ⓪ 含辅助线：自己按路径几何算（SDK 对辅助线的框不可靠，见上面注释）----
+    if (SGArtGuideState(art) == 1) {
+        short type = kUnknownArt;
+        const bool selfIsGuide =
+            (sAIArt->GetArtType(art, &type) == kNoErr && type == kPathArt &&
+             SGPathGuideFlag(art) == 1);
+
+        // 对象自己就是辅助线时一定要量它；容器才看“辅助线计入外框”这个选项
+        const bool includeInGeometry = selfIsGuide ? true : gOptions.includeGuides;
+
+        sg::Rect geo;
+        if (SGGeometryRect(art, geo, includeInGeometry) && !SGIsEmptyRect(geo)) {
+            // 万一这个对象同时还是剪切蒙版组（辅助线 + 蒙板混用），
+            // 几何并集会忽略蒙板，这里再用蒙板自己的框收一道，避免框偏大。
+            {
+                int      masks = 0;
+                sg::Rect mask;
+                if (SGClipMaskRect(art, mask, &masks) && !SGRectContains(mask, geo)) {
+                    const sg::Rect clipped = SGRectIntersect(geo, mask);
+                    if (!SGIsEmptyRect(clipped)) {
+                        geo = clipped;
+                        if (stats) ++stats->maskClipped;
+                    }
+                }
+            }
+
+            r = geo;
+            if (stats) { ++stats->guideGeometry; ++stats->guideAffected; }
+
+            // 把 SDK 的三种口径也记一行，以后再有偏差能直接定位
+            sg::Rect vb, nb, cb;
+            const bool hasVb = SGTryArtBounds(art, kVisibleBounds, vb);
+            const bool hasNb = SGTryArtBounds(art, kVisibleBounds | kExcludeGuideBounds, nb);
+            const bool hasCb = SGTryArtBounds(art, kControlBounds, cb);
+            SGLog("bounds: art %p guide geometry [%.3f,%.3f,%.3f,%.3f] "
+                  "(sdk visible=%d[%.3f,%.3f,%.3f,%.3f] noguide=%d[%.3f,%.3f,%.3f,%.3f] "
+                  "control=%d[%.3f,%.3f,%.3f,%.3f] self=%d)",
+                  (void*)art, geo.left, geo.bottom, geo.right, geo.top,
+                  hasVb ? 1 : 0, vb.left, vb.bottom, vb.right, vb.top,
+                  hasNb ? 1 : 0, nb.left, nb.bottom, nb.right, nb.top,
+                  hasCb ? 1 : 0, cb.left, cb.bottom, cb.right, cb.top,
+                  selfIsGuide ? 1 : 0);
+            return true;
+        }
+
+        SGLog("bounds: art %p has guide(s) but no path geometry, fall back to SDK",
+              (void*)art);
+    }
 
     // ---- ① 蒙板后的可见边界（kVisibleBounds 默认已含辅助线）----
     sg::Rect vis;
@@ -550,6 +778,19 @@ bool SGGetArtRect(AIArtHandle art, sg::Rect& r, SGRectStats* stats = nullptr)
         r = noGuide;
         if (stats) ++stats->visible;
         return true;
+    }
+
+    // ---- ①.5 可见框为空：可能是只装着辅助线的容器 / 复合路径，
+    //      先按路径几何自己算一次（比 kControlBounds 更接近用户看到的范围）----
+    {
+        sg::Rect geo;
+        if (SGGeometryRect(art, geo, gOptions.includeGuides) && !SGIsEmptyRect(geo)) {
+            r = geo;
+            if (stats) ++stats->guideGeometry;
+            SGLog("bounds: art %p visible bounds empty -> own geometry [%.3f,%.3f,%.3f,%.3f]",
+                  (void*)art, geo.left, geo.bottom, geo.right, geo.top);
+            return true;
+        }
     }
 
     // ---- ② 可见框为空：退到几何边界（忽略蒙板与描边，辅助线仍在）----
@@ -686,36 +927,6 @@ bool SGSiblingOrderMap(AIArtHandle parent, std::unordered_map<AIArtHandle, int>&
     return !out.empty();
 }
 
-// 在 parent 里画一个矩形路径
-AIArtHandle SGCreateRectArt(AIArtHandle parent, const sg::Rect& r)
-{
-    if (!sAIArt || !sAIPath) return nullptr;
-
-    AIArtHandle path = nullptr;
-    if (sAIArt->NewArt(kPathArt, kPlaceInsideOnTop, parent, &path) != kNoErr || !path)
-        return nullptr;
-
-    const AIRealPoint pts[4] = {
-        { r.left,  r.bottom },
-        { r.right, r.bottom },
-        { r.right, r.top    },
-        { r.left,  r.top    }
-    };
-
-    AIPathSegment seg[4];
-    for (int i = 0; i < 4; ++i) {
-        seg[i].p      = pts[i];
-        seg[i].in     = pts[i];
-        seg[i].out    = pts[i];
-        seg[i].corner = true;
-    }
-
-    if (sAIPath->SetPathSegmentCount(path, 4) != kNoErr) return path;
-    if (sAIPath->SetPathSegments(path, 0, 4, seg) != kNoErr) return path;
-    sAIPath->SetPathClosed(path, true);
-    return path;
-}
-
 //------------------------------ 分组 ---------------------------------------
 
 struct SGItem {
@@ -787,22 +998,38 @@ AIArtHandle SGBuildGroup(std::vector<SGItem>& items, const std::vector<int>& mem
 } // namespace
 
 //----------------------------------------------------------------------------
-// 智能群组
+// 智能群组（菜单和面板共用）
+//
+// summary == nullptr：菜单调用，按用户设置弹统计框
+// summary != nullptr：面板调用，结果写进 summary，由面板显示在状态区
 //----------------------------------------------------------------------------
-ASErr SGCmdSmartGroup(bool showDialog)
+ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
 {
-    SGLog("---- 智能群组 start (dialog=%d) ----", showDialog ? 1 : 0);
+    SGLog("---- 智能群组 start (dialog=%d, panel=%d) ----",
+          showDialog ? 1 : 0, summary ? 1 : 0);
 
     if (!SGCoreSuitesReady()) {
         SGLog("ABORT: core suites missing (art=%p artSet=%p menu=%p)",
               (void*)sAIArt, (void*)sAIArtSet, (void*)sAIMenu);
-        SGSayf(L"插件没有正确初始化（套件指针为空）。\n\n"
-               L"请先重启 Illustrator；如果还是不行，把日志发我：\n%s",
+        SGTell(summary, L"插件没有正确初始化（套件指针为空）。\n\n"
+                        L"请先重启 Illustrator；如果还是不行，把日志发我：\n%s",
                SGLogPathW().c_str());
         return kNoErr;
     }
 
     SGEnsureOptionalSuites();
+
+    // 没有打开的文档时先把话说清楚。
+    // 面板里最容易碰上这个：按钮点了没动静，其实只是没文档可处理。
+    {
+        AIDocumentHandle doc = nullptr;
+        if (!sAIDocument || sAIDocument->GetDocument(&doc) != kNoErr || !doc) {
+            SGLog("ABORT: no current document (docSuite=%p)", (void*)sAIDocument);
+            SGTell(summary, L"没有打开的文档。\n\n"
+                            L"请先在 Illustrator 里打开或新建一个文档，再执行。");
+            return kNoErr;
+        }
+    }
 
     if (showDialog) {
         if (!SGShowOptionsDialog(gOptions)) {
@@ -819,23 +1046,27 @@ ASErr SGCmdSmartGroup(bool showDialog)
     SGSelectionInfo sel;
     ASErr err = SGCollectSelection(selected, allSelected, &sel);
     if (err != kNoErr) {
-        SGSayf(L"读取选择失败（错误码 %d）。\n\n日志：%s", (int)err, SGLogPathW().c_str());
+        SGTell(summary, L"读取选择失败（错误码 %d）。\n\n日志：%s",
+               (int)err, SGLogPathW().c_str());
         return err;
     }
 
     if (selected.size() < 2) {
         if (sel.expandedRoot) {
-            SGSayf(L"你选中的是 1 个群组/子图层，但里面只有 %d 个可处理的对象，无法再分组。\n\n"
+            SGTell(summary,
+                   L"你选中的是 1 个群组/子图层，但里面只有 %d 个可处理的对象，无法再分组。\n\n"
                    L"提示：如果里面其实有多个对象，可能被锁定/隐藏了；\n"
                    L"把容器解开（Ctrl+Shift+G）后重新选择也可以。\n\n日志：%s",
                    (int)selected.size(), SGLogPathW().c_str());
         } else if (sel.insideGroup) {
-            SGSayf(L"你在群组内部只选中了 %d 个对象，至少需要 2 个。\n\n"
+            SGTell(summary,
+                   L"你在群组内部只选中了 %d 个对象，至少需要 2 个。\n\n"
                    L"提示：用直接选择工具（白色箭头）再框选/加选一个，\n"
                    L"或者直接选中整个群组（插件会问你确认）。\n\n日志：%s",
                    (int)selected.size(), SGLogPathW().c_str());
         } else {
-            SGSayf(L"智能群组至少需要 2 个对象，当前选中 %d 个。\n\n"
+            SGTell(summary,
+                   L"智能群组至少需要 2 个对象，当前选中 %d 个。\n\n"
                    L"提示：如果对象在群组里，直接选中那个群组就行，插件会自动展开；\n"
                    L"或在画布上框选、按住 Shift 逐个加选。\n\n日志：%s",
                    (int)selected.size(), SGLogPathW().c_str());
@@ -882,7 +1113,7 @@ ASErr SGCmdSmartGroup(bool showDialog)
     }
 
     if (items.size() < 2) {
-        SGSayf(L"有效对象不足 2 个（可能选到了空群组或单点对象）。\n\n日志：%s",
+        SGTell(summary, L"有效对象不足 2 个（可能选到了空群组或单点对象）。\n\n日志：%s",
                SGLogPathW().c_str());
         SGLog("ABORT: only %d usable items", (int)items.size());
         return kNoErr;
@@ -1056,17 +1287,23 @@ ASErr SGCmdSmartGroup(bool showDialog)
 
     // ---- 5. 收尾 ----
     SGSetResultSelection(allSelected, results, gOptions.selectResult);
-    if (sAIDocument) sAIDocument->RedrawDocument();
+    if (sAIDocument) {
+        // 建组改了结构：先让 AI 重算缓存的图稿属性（外框/选中态），再重绘。
+        // 少了 SyncDocument，面板里跑完偶尔会看到旧外框，像"没动静"。
+        sAIDocument->SyncDocument();
+        sAIDocument->RedrawDocument();
+    }
 
     const auto tEnd = std::chrono::high_resolution_clock::now();
     const double msCluster = std::chrono::duration<double, std::milli>(tClustered - tStart).count();
     const double msTotal   = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
 
     SGLog("done: items=%d groups=%d solo=%d split=%d failed=%d tolPt=%.3f ms=%.1f "
-          "bounds[visible=%d control=%d legacy=%d guideAffected=%d maskClipped=%d includeGuides=%d]",
+          "bounds[visible=%d control=%d legacy=%d guideGeo=%d guideAffected=%d maskClipped=%d includeGuides=%d]",
           (int)items.size(), groupCount, soloCount, splitCount, failCount,
           tolerance, msTotal, bstats.visible, bstats.control, bstats.legacy,
-          bstats.guideAffected, bstats.maskClipped, gOptions.includeGuides ? 1 : 0);
+          bstats.guideGeometry, bstats.guideAffected, bstats.maskClipped,
+          gOptions.includeGuides ? 1 : 0);
 
     const wchar_t* unitName = (gOptions.unit == 0) ? L"mm" : L"pt";
 
@@ -1086,9 +1323,9 @@ ASErr SGCmdSmartGroup(bool showDialog)
         }
         _snwprintf_s(boundsNote, _countof(boundsNote), _TRUNCATE,
                      L"\n外框：按剪切蒙板后的可见边界计算（辅助线%s），"
-                     L"其中 %d 个对象的外框因辅助线而变大%s",
+                     L"含辅助线的 %d 个对象按路径几何算，%d 个的外框因辅助线而变大%s",
                      gOptions.includeGuides ? L"计入" : L"不计入",
-                     bstats.guideAffected, tail);
+                     bstats.guideGeometry, bstats.guideAffected, tail);
     }
 
     // 选择是怎么解析出来的（选到群组时自动展开过，得让用户知道）
@@ -1106,8 +1343,10 @@ ASErr SGCmdSmartGroup(bool showDialog)
     }
 
     // 出问题的时候一定要说话 —— 不能因为用户关了“显示统计”就一片沉默
-    const bool mustReport = gOptions.showReport || groupCount == 0 ||
-                            failCount > 0 || splitCount > 0;
+    // 面板调用（summary != nullptr）时不弹框，结果走状态区。
+    const bool mustReport = (summary == nullptr) &&
+                            (gOptions.showReport || groupCount == 0 ||
+                             failCount > 0 || splitCount > 0);
 
     if (mustReport) {
         if (groupCount == 0 && failCount == 0) {
@@ -1146,162 +1385,35 @@ ASErr SGCmdSmartGroup(bool showDialog)
         }
     }
 
-    return kNoErr;
-}
-
-//----------------------------------------------------------------------------
-// 预览容差框：每个对象外框按容差扩张后画成描边矩形
-// 用途：直观看到“谁和谁会因为容差而被并在一起”
-//----------------------------------------------------------------------------
-ASErr SGCmdPreviewBoxes()
-{
-    SGLog("---- 预览容差框 start ----");
-
-    SGEnsureOptionalSuites();
-
-    if (!sAIArt || !sAIPath) {
-        SGLog("ABORT: art/path suite missing (art=%p path=%p)", (void*)sAIArt, (void*)sAIPath);
-        SGSayf(L"插件没有正确初始化（Art/Path 套件为空）。\n\n日志：%s", SGLogPathW().c_str());
-        return kNoErr;
-    }
-
-    std::vector<AIArtHandle> selected, allSelected;
-    const ASErr err = SGCollectSelection(selected, allSelected);
-    if (err != kNoErr) return err;
-    if (selected.empty()) {
-        SGSayf(L"请先选中要预览的对象。");
-        return kNoErr;
-    }
-
-    const double tolerance = gOptions.ToleranceInPoints();
-
-    SGSetUndoText("预览容差框");
-
-    AIArtHandle boxGroup = nullptr;
-    if (sAIArt->NewArt(kGroupArt, kPlaceAboveAll, nullptr, &boxGroup) != kNoErr || !boxGroup) {
-        SGSayf(L"无法创建辅助图形。\n\n日志：%s", SGLogPathW().c_str());
-        return kNoErr;
-    }
-
-    // 用当前描边样式：无填充 + 细描边
-    // GetCurrentPathStyle 在真 SDK 里是 4 个参数（styleMap / 高级描边参数 / 是否有高级填充）
-    AIPathStyle style;
-    AIPathStyleMap styleMap;
-    AIDictionaryRef advStrokeParams = nullptr;
-    AIBoolean hasAdvFill = false;
-    bool hasStyle = false;
-    if (sAIPathStyle &&
-        sAIPathStyle->GetCurrentPathStyle(&style, &styleMap, &advStrokeParams,
-                                          &hasAdvFill) == kNoErr) {
-        style.fillPaint   = false;
-        style.strokePaint = true;
-        style.stroke.width = 0.5;
-        hasStyle = true;
-    }
-
-    int made = 0;
-    for (AIArtHandle art : selected) {
-        sg::Rect r;
-        if (!SGGetArtRect(art, r)) continue;
-
-        sg::Expand(r, tolerance);
-        sg::Normalize(r);
-
-        AIArtHandle path = SGCreateRectArt(boxGroup, r);
-        if (!path) {
-            SGLog("SGCreateRectArt failed for art %p", (void*)art);
-            continue;
+    // 面板用：压缩成 2~3 行，塞进状态区
+    if (summary) {
+        if (groupCount == 0 && failCount == 0) {
+            *summary = L"没有找到互相重叠的对象。\n容差调大一点（比如 1~3 mm）再试一次。";
+        } else if (groupCount == 0 && failCount > 0) {
+            wchar_t b[256] = { 0 };
+            _snwprintf_s(b, _countof(b), _TRUNCATE,
+                         L"%d 组创建失败，已回滚。\n详情见日志（面板右上角菜单→打开日志文件）。", failCount);
+            *summary = b;
+        } else {
+            wchar_t b[512] = { 0 };
+            _snwprintf_s(b, _countof(b), _TRUNCATE,
+                         L"%d 个对象 → %d 组 · %d 个单独\n"
+                         L"容差 %.2f %s · 辅助线 %d · %.1f ms%s",
+                         (int)items.size(), groupCount, soloCount,
+                         gOptions.tolerance, unitName,
+                         bstats.guideGeometry, msTotal,
+                         (failCount > 0) ? L"\n有群组创建失败，详见日志。" : L"");
+            *summary = b;
         }
-        if (hasStyle) sAIPathStyle->SetPathStyle(path, &style);
-        ++made;
     }
 
-    if (made == 0) {
-        sAIArt->DisposeArt(boxGroup);
-        SGSayf(L"没有可预览的对象。\n\n日志：%s", SGLogPathW().c_str());
-        return kNoErr;
-    }
-
-    // 选中辅助图形，方便用户直接删掉
-    for (AIArtHandle a : allSelected) sAIArt->SetArtUserAttr(a, kArtSelected, 0);
-    sAIArt->SetArtUserAttr(boxGroup, kArtSelected, kArtSelected);
-    if (sAIDocument) { sAIDocument->SyncDocument(); sAIDocument->RedrawDocument(); }
-
-    SGLog("preview: %d box(es), tolPt=%.3f", made, tolerance);
-
-    SGSayf(L"已生成 %d 个容差框（容差 %.2f %s）。\n"
-           L"外框取剪切蒙板后的可见边界，辅助线%s。\n"
-           L"这些是普通图形，看完直接按 Delete 删除即可。",
-           made, gOptions.tolerance, (gOptions.unit == 0) ? L"mm" : L"pt",
-           gOptions.includeGuides ? L"已计入" : L"不计入");
     return kNoErr;
 }
 
-//----------------------------------------------------------------------------
-// 诊断：一次性把“为什么没反应”需要的信息全列出来
-//----------------------------------------------------------------------------
-ASErr SGCmdDiagnostics()
+// 菜单入口（保持老签名，内部转给 SGRunSmartGroup）
+ASErr SGCmdSmartGroup(bool showDialog)
 {
-    AIDocumentHandle doc = nullptr;
-    const bool hasDoc = (sAIDocument && sAIDocument->GetDocument(&doc) == kNoErr && doc);
-
-    SGEnsureOptionalSuites();
-
-    std::vector<AIArtHandle> selected, allSelected;
-    SGSelectionInfo sel;
-    if (SGCoreSuitesReady())
-        SGCollectSelection(selected, allSelected, &sel);
-
-    std::set<AILayerHandle> layers;
-    for (AIArtHandle a : selected) {
-        AILayerHandle layer = nullptr;
-        if (sAIArt && sAIArt->GetLayerOfArt(a, &layer) == kNoErr)
-            layers.insert(layer);
-    }
-
-    wchar_t expandNote[256] = { 0 };
-    if (sel.fromGroup) {
-        _snwprintf_s(expandNote, _countof(expandNote), _TRUNCATE,
-                     L"（选中群组，已自动展开 %d 层）", sel.expandedDepth > 0 ? sel.expandedDepth : 0);
-    }
-
-    wchar_t buf[2048] = { 0 };
-    _snwprintf_s(buf, _countof(buf), _TRUNCATE,
-        L"兰雅智能群组 " SG_PLUGIN_VERSION_W L"  诊断\n"
-        L"（" SG_PLUGIN_AUTHOR_W L"）\n"
-        L"————————————————————\n"
-        L"文档：%s\n"
-        L"当前选择：%d 个对象（顶层 %d 个，分布在 %d 个图层）%s\n"
-        L"参数：容差 %.2f %s（= %.3f pt），同图层=%s，选中结果=%s\n"
-        L"     辅助线计入外框=%s\n"
-        L"外框：剪切蒙板后的可见边界；辅助线%s\n\n"
-        L"套件：Art %s / ArtSet %s / Menu %s / Undo %s\n"
-        L"      Doc %s / Path %s / PathStyle %s / Layer %s\n\n"
-        L"日志文件（每次执行都会追加）：\n%s",
-        hasDoc ? L"已打开" : L"没有打开的文档",
-        (int)allSelected.size(), (int)selected.size(), (int)layers.size(), expandNote,
-        gOptions.tolerance, (gOptions.unit == 0) ? L"mm" : L"pt",
-        gOptions.ToleranceInPoints(),
-        gOptions.sameLayer ? L"是" : L"否",
-        gOptions.selectResult ? L"是" : L"否",
-        gOptions.includeGuides ? L"是" : L"否",
-        gOptions.includeGuides ? L"计入" : L"不计入",
-        sAIArt ? L"OK" : L"NULL", sAIArtSet ? L"OK" : L"NULL",
-        sAIMenu ? L"OK" : L"NULL", sAIUndo ? L"OK" : L"NULL",
-        sAIDocument ? L"OK" : L"NULL", sAIPath ? L"OK" : L"NULL",
-        sAIPathStyle ? L"OK" : L"NULL", sAILayer ? L"OK" : L"NULL",
-        SGLogPathW().c_str());
-
-    SGLog("diagnostics: doc=%d selected=%d top=%d layers=%d tolPt=%.3f includeGuides=%d "
-          "suites[art=%d set=%d menu=%d undo=%d doc=%d path=%d style=%d layer=%d]",
-          hasDoc ? 1 : 0, (int)allSelected.size(), (int)selected.size(),
-          (int)layers.size(), gOptions.ToleranceInPoints(), gOptions.includeGuides ? 1 : 0,
-          sAIArt != nullptr, sAIArtSet != nullptr, sAIMenu != nullptr,
-          sAIUndo != nullptr, sAIDocument != nullptr, sAIPath != nullptr,
-          sAIPathStyle != nullptr, sAILayer != nullptr);
-
-    ::MessageBoxW(SGMainWindow(), buf, L"兰雅智能群组  诊断", MB_OK | MB_ICONINFORMATION);
-    return kNoErr;
+    return SGRunSmartGroup(showDialog, nullptr);
 }
 
 //----------------------------------------------------------------------------

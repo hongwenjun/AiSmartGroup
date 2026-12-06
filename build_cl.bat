@@ -37,6 +37,7 @@ if not exist "build\obj" mkdir "build\obj"
 echo [3/4] compile
 cl.exe /nologo /c /EHsc /MD /O2 /std:c++17 /utf-8 %WARN% %DEFS% %INC% ^
   src\Plugin.cpp src\Suites.cpp src\SmartGroup.cpp src\OptionsDialog.cpp src\Algo.cpp ^
+  src\Panel.cpp src\PanelUI.cpp ^
   "%SDK%\illustratorapi\illustrator\IAIUnicodeString.cpp" ^
   /Fobuild\obj\ /Fdbuild\obj\vc.pdb
 if errorlevel 1 goto fail
@@ -50,7 +51,9 @@ link.exe /nologo /DLL /MACHINE:X64 /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF ^
   /EXPORT:PluginMain ^
   /OUT:"bin\Release\AiSmartGroup.aip" ^
   build\obj\Plugin.obj build\obj\Suites.obj build\obj\SmartGroup.obj ^
-  build\obj\OptionsDialog.obj build\obj\Algo.obj build\obj\IAIUnicodeString.obj ^
+  build\obj\OptionsDialog.obj build\obj\Algo.obj ^
+  build\obj\Panel.obj build\obj\PanelUI.obj ^
+  build\obj\IAIUnicodeString.obj ^
   build\obj\SmartGroup.res build\PiPL.res ^
   user32.lib advapi32.lib gdi32.lib comctl32.lib ole32.lib shell32.lib
 if errorlevel 1 goto fail

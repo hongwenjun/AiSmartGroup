@@ -1,0 +1,20 @@
+
+[1/4] SDK    : D://AI2023SDK
+[2/4] cl.exe : C:\MSVC2022\bin\cl.exe
+[3/4] compile
+Plugin.cpp
+Suites.cpp
+SmartGroup.cpp
+OptionsDialog.cpp
+Algo.cpp
+Panel.cpp
+PanelUI.cpp
+IAIUnicodeString.cpp
+正在生成代码...
+      resources
+[4/4] link
+  正在创建库 bin\Release\AiSmartGroup.lib 和对象 bin\Release\AiSmartGroup.exp
+      check PiPL
+      PIPL OK
+
+===== OK: D:\AI2023插件开发\AiSmartGroup\bin\Release\AiSmartGroup.aip =====

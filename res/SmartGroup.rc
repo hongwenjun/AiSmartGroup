@@ -43,7 +43,7 @@ BEGIN
     DEFPUSHBUTTON   "确定", IDOK, 126, 134, 50, 16
     PUSHBUTTON      "取消", IDCANCEL, 187, 134, 50, 16
 
-    LTEXT           "外框＝剪切蒙板后的可见边界；  作者：兰雅  lyvba.com",
+    LTEXT           "外框：蒙板可见边界 + 辅助线按路径几何；作者：兰雅  lyvba.com",
                     IDC_AUTHOR, 16, 155, 212, 9
 END
 
@@ -51,8 +51,8 @@ END
 // 版本信息
 //----------------------------------------------------------------------------
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION    1,0,5,0
- PRODUCTVERSION 1,0,5,0
+ FILEVERSION    1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         VOS_NT_WINDOWS32
@@ -66,13 +66,13 @@ BEGIN
             VALUE "CompanyName",      "兰雅 lyvba.com"
             VALUE "Author",           "兰雅 lyvba.com"
             VALUE "LegalCopyright",   "Copyright (C) 2026 兰雅  lyvba.com"
-            VALUE "FileDescription",  "兰雅智能群组 (AI Smart Group) - 按蒙板边界与辅助线自动群组 / box based auto grouping for Illustrator"
-            VALUE "FileVersion",      "1.0.5.0"
+            VALUE "FileDescription",  "兰雅智能群组 (AI Smart Group) - 按蒙板边界与辅助线自动群组，带 AI 原生浮动面板 / box based auto grouping for Illustrator"
+            VALUE "FileVersion",      "1.2.0.0"
             VALUE "InternalName",     "AiSmartGroup"
             VALUE "OriginalFilename", "AiSmartGroup.aip"
             VALUE "ProductName",      "兰雅智能群组"
-            VALUE "ProductVersion",   "1.0.5.0"
-            VALUE "Comments",         "外框取剪切蒙板后的可见边界，辅助线（含物件转成的辅助线）计入边界。 https://lyvba.com"
+            VALUE "ProductVersion",   "1.2.0.0"
+            VALUE "Comments",         "外框：蒙板可见边界 + 辅助线按路径几何计算；带 Illustrator 原生浮动面板。 https://lyvba.com"
         END
     END
     BLOCK "VarFileInfo"

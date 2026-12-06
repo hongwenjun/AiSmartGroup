@@ -10,6 +10,7 @@
 #include "Plugin.h"
 #include "Suites.h"
 #include "Commands.h"
+#include "Panel.h"
 
 #include <cstring>
 
@@ -23,9 +24,12 @@ HINSTANCE        gInstance       = nullptr;
 
 AIMenuItemHandle gMenuSmartGroup = nullptr;
 AIMenuItemHandle gMenuRepeat     = nullptr;
-AIMenuItemHandle gMenuPreview    = nullptr;
+AIMenuItemHandle gMenuPanel      = nullptr;
 AIMenuItemHandle gMenuAbout      = nullptr;
-AIMenuItemHandle gMenuDiag       = nullptr;
+
+// 通知器（主题变化重绘面板、退出时销毁面板）
+AINotifierHandle gNotifyBrightness = nullptr;
+AINotifierHandle gNotifyShutdown   = nullptr;
 
 SGOptions        gOptions;
 
@@ -55,7 +59,11 @@ ASErr SGAddOneItem(const char* groupName, const char* utf8Text,
 
 ASErr SGAddMenuItems(const char* groupName)
 {
-    ASErr err = SGAddOneItem(groupName, "智能群组…", kMenuItemNoOptions, &gMenuSmartGroup);
+    // 面板放第一条：新用户最想点的是“面板”，而不是“对话框”
+    ASErr err = SGAddOneItem(groupName, "群组面板", kMenuItemNoOptions, &gMenuPanel);
+    if (err != kNoErr) return err;
+
+    err = SGAddOneItem(groupName, "智能群组…", kMenuItemNoOptions, &gMenuSmartGroup);
     if (err != kNoErr) return err;
 
     err = SGAddOneItem(groupName, "按上次容差再群组", kMenuItemNoOptions, &gMenuRepeat);
@@ -63,12 +71,6 @@ ASErr SGAddMenuItems(const char* groupName)
 
     AIMenuItemHandle sep = nullptr;
     SGAddOneItem(groupName, nullptr, kMenuItemIsSeparator, &sep);   // 分隔线失败不影响后续
-
-    err = SGAddOneItem(groupName, "预览容差框…", kMenuItemNoOptions, &gMenuPreview);
-    if (err != kNoErr) return err;
-
-    err = SGAddOneItem(groupName, "诊断信息…", kMenuItemNoOptions, &gMenuDiag);
-    if (err != kNoErr) return err;
 
     err = SGAddOneItem(groupName, "关于 兰雅智能群组", kMenuItemNoOptions, &gMenuAbout);
     return err;
@@ -136,6 +138,48 @@ ASErr SGAddMenus()
     return kNoErr;   // 菜单装不上不让整个插件失效，但日志里会留下记录
 }
 
+//------------------------------ 通知器 --------------------------------------
+// 面板要跟两件事同步：
+//   1) AI 切深浅色（kAIUIBrightnessChangedNotifier）→ 重画面板
+//   2) AI 退出（kAIApplicationShutdownNotifier）→ 销毁面板
+void SGRegisterNotifiers()
+{
+    SGEnsureOptionalSuites();
+
+    if (!sAINotifier || !gPluginRef) {
+        SGLog("notifier: suite or pluginRef missing (suite=%p ref=%p)",
+              (void*)sAINotifier, (void*)gPluginRef);
+        return;
+    }
+
+    ASErr e1 = sAINotifier->AddNotifier(gPluginRef, "LanYaSmartGroup.Brightness",
+                                        kAIUIBrightnessChangedNotifier, &gNotifyBrightness);
+    if (e1 != kNoErr) SGLog("notifier: brightness add failed (err %d)", (int)e1);
+
+    ASErr e2 = sAINotifier->AddNotifier(gPluginRef, "LanYaSmartGroup.Shutdown",
+                                        kAIApplicationShutdownNotifier, &gNotifyShutdown);
+    if (e2 != kNoErr) SGLog("notifier: shutdown add failed (err %d)", (int)e2);
+}
+
+ASErr SGHandleNotify(AINotifierMessage* message)
+{
+    if (!message || !message->type) return kNoErr;
+
+    if (std::strcmp(message->type, kAIUIBrightnessChangedNotifier) == 0) {
+        SGLog("notifier: UI brightness changed -> repaint panel");
+        SGPanelRefresh();
+        return kNoErr;
+    }
+
+    if (std::strcmp(message->type, kAIApplicationShutdownNotifier) == 0) {
+        SGLog("notifier: application shutdown -> destroy panel");
+        SGPanelDestroy();
+        return kNoErr;
+    }
+
+    return kNoErr;
+}
+
 //------------------------------ 启动 / 关闭 ---------------------------------
 ASErr SGStartup(SPInterfaceMessage* message)
 {
@@ -170,17 +214,18 @@ ASErr SGStartup(SPInterfaceMessage* message)
     // 菜单装不上也继续跑（日志里能看到），但不要再释放套件 ——
     // v1.0 在这里释放了套件，菜单若是失败，后续命令就全成了空指针空转。
     SGAddMenus();
+    SGRegisterNotifiers();
     return kNoErr;
 }
 
 void SGShutdown()
 {
     SGLog("==== shutdown ====");
+    SGPanelDestroy();          // 面板必须在套件释放之前销毁
     gMenuSmartGroup = nullptr;
     gMenuRepeat     = nullptr;
-    gMenuPreview    = nullptr;
+    gMenuPanel      = nullptr;
     gMenuAbout      = nullptr;
-    gMenuDiag       = nullptr;
     gPluginRef      = nullptr;
     SGReleaseSuites();
 }
@@ -191,14 +236,13 @@ ASErr SGHandleMenu(AIMenuMessage* message)
     if (!message) return kNoErr;
 
     const AIMenuItemHandle item = message->menuItem;
-    SGLog("menu click: item=%p (smart=%p repeat=%p preview=%p diag=%p about=%p)",
-          (void*)item, (void*)gMenuSmartGroup, (void*)gMenuRepeat,
-          (void*)gMenuPreview, (void*)gMenuDiag, (void*)gMenuAbout);
+    SGLog("menu click: item=%p (panel=%p smart=%p repeat=%p about=%p)",
+          (void*)item, (void*)gMenuPanel, (void*)gMenuSmartGroup,
+          (void*)gMenuRepeat, (void*)gMenuAbout);
 
+    if (item && item == gMenuPanel) { SGPanelToggle(); return kNoErr; }
     if (item && item == gMenuSmartGroup) return SGCmdSmartGroup(true);
     if (item && item == gMenuRepeat)     return SGCmdSmartGroup(false);
-    if (item && item == gMenuPreview)    return SGCmdPreviewBoxes();
-    if (item && item == gMenuDiag)       return SGCmdDiagnostics();
     if (item && item == gMenuAbout)      return SGCmdAbout();
 
     SGLog("menu click: unknown item, ignore");
@@ -232,6 +276,9 @@ extern "C" ASErr ASAPI PluginMain(char* caller,
         } else if (std::strcmp(caller, kCallerAIMenu) == 0) {
             if (std::strcmp(selector, kSelectorAIGoMenuItem) == 0)
                 return SGHandleMenu(reinterpret_cast<AIMenuMessage*>(message));
+        } else if (std::strcmp(caller, kCallerAINotify) == 0) {
+            if (std::strcmp(selector, kSelectorAINotify) == 0)
+                return SGHandleNotify(reinterpret_cast<AINotifierMessage*>(message));
         }
     } catch (...) {
         // Illustrator 不希望插件把异常抛回宿主。
