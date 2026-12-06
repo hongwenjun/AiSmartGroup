@@ -49,6 +49,7 @@ void FillControls(HWND hDlg, const SGOptions& o)
     ::CheckDlgButton(hDlg, IDC_CHK_SAMELAYER, o.sameLayer    ? BST_CHECKED : BST_UNCHECKED);
     ::CheckDlgButton(hDlg, IDC_CHK_SELECT,    o.selectResult ? BST_CHECKED : BST_UNCHECKED);
     ::CheckDlgButton(hDlg, IDC_CHK_REPORT,    o.showReport   ? BST_CHECKED : BST_UNCHECKED);
+    ::CheckDlgButton(hDlg, IDC_CHK_GUIDES,    o.includeGuides ? BST_CHECKED : BST_UNCHECKED);
 }
 
 INT_PTR CALLBACK OptionsDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
@@ -96,6 +97,7 @@ INT_PTR CALLBACK OptionsDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
             opt->sameLayer    = (::IsDlgButtonChecked(hDlg, IDC_CHK_SAMELAYER) == BST_CHECKED);
             opt->selectResult = (::IsDlgButtonChecked(hDlg, IDC_CHK_SELECT)    == BST_CHECKED);
             opt->showReport   = (::IsDlgButtonChecked(hDlg, IDC_CHK_REPORT)    == BST_CHECKED);
+            opt->includeGuides = (::IsDlgButtonChecked(hDlg, IDC_CHK_GUIDES)   == BST_CHECKED);
 
             ::EndDialog(hDlg, IDOK);
             return TRUE;
@@ -164,6 +166,7 @@ void SGOptionsLoad()
     if (readDword(L"SameLayer", dw))    gOptions.sameLayer    = (dw != 0);
     if (readDword(L"SelectResult", dw)) gOptions.selectResult = (dw != 0);
     if (readDword(L"ShowReport", dw))   gOptions.showReport   = (dw != 0);
+    if (readDword(L"IncludeGuides", dw)) gOptions.includeGuides = (dw != 0);
 
     ::RegCloseKey(key);
 }
@@ -189,6 +192,7 @@ void SGOptionsSave()
     writeDword(L"SameLayer",    gOptions.sameLayer    ? 1u : 0u);
     writeDword(L"SelectResult", gOptions.selectResult ? 1u : 0u);
     writeDword(L"ShowReport",   gOptions.showReport   ? 1u : 0u);
+    writeDword(L"IncludeGuides", gOptions.includeGuides ? 1u : 0u);
 
     ::RegCloseKey(key);
 }

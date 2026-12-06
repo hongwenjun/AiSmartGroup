@@ -70,7 +70,7 @@ ASErr SGAddMenuItems(const char* groupName)
     err = SGAddOneItem(groupName, "诊断信息…", kMenuItemNoOptions, &gMenuDiag);
     if (err != kNoErr) return err;
 
-    err = SGAddOneItem(groupName, "关于 智能群组", kMenuItemNoOptions, &gMenuAbout);
+    err = SGAddOneItem(groupName, "关于 兰雅智能群组", kMenuItemNoOptions, &gMenuAbout);
     return err;
 }
 

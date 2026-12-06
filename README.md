@@ -1,10 +1,15 @@
-# AI Smart Group · Illustrator 智能群组插件（AIP）
+# 兰雅智能群组 · Illustrator 智能群组插件（AIP）
+
+> 作者：**兰雅** · <https://lyvba.com>
+> 版本：**1.0.5**（Illustrator 2023 / 27.x / 64 位）
+> 产物：`bin\Release\AiSmartGroup.aip`
 
 一个 Adobe Illustrator 2023 (27.x, 64 位) 的 C++ AIP 插件：按**外框重叠关系**把散落的对象自动群组，
 思路和 `boxAutoGroup.cpp`（CorelDRAW 版）一致，但把 O(n²) 的两两比较换成了扫描线剪枝。
 
 ```
-选中一堆对象 → 每个对象取外框 → 按容差外扩/内缩 → Union-Find 合并相交框 → 每组建一个群组
+选中一堆对象 → 每个对象取外框（剪切蒙板后的可见边界，辅助线计入）
+            → 按容差外扩/内缩 → Union-Find 合并相交框 → 每组建一个群组
 ```
 
 ## 0. 两种用法，先看这里
@@ -58,7 +63,11 @@ build_cl.bat "D:\AI2023SDK"
   两个对象外框的间隙 < 2×容差 才会被并到一起。这是最需要调的参数：排版碎元素一般 0.5~2 mm 就够。
 - **只在同一图层内群组**：AI 的群组不能跨图层，跨图层群组会把对象搬到第一个对象所在图层；
   勾上这个选项就只在各自图层内部分别成组。
-- **完成后选中结果** / **完成后显示统计信息**：统计里会给出对象数、组数、碰撞检测次数、耗时。
+- **辅助线计入外框**（v1.0.5 起默认勾选）：物件/群组里的辅助线——包括
+  `视图 → 辅助线 → 建立辅助线`（Ctrl+5）把物件转成的辅助线——都算进外框，
+  也就是"以辅助线大小当作物件边界"。取消勾选等于回到 v1.0.4 的老行为（只量看得见的图形）。
+- **完成后选中结果** / **完成后显示统计信息**：统计里会给出对象数、组数、碰撞检测次数、耗时，
+  以及外框是怎么算出来的（蒙板 / 辅助线生效情况）。
 
 每个命令是一个撤销步（Illustrator 为每次插件调用自动开一个撤销事务）。
 
@@ -156,7 +165,7 @@ build_cl.bat "D:\AI2023SDK"
 install_aip.bat
 ```
 
-产物 `bin\Release\AiSmartGroup.aip`（59,904 字节，x64，导出 `PluginMain`），
+产物 `bin\Release\AiSmartGroup.aip`（98,304 字节，x64，导出 `PluginMain`），
 `install_aip.bat` 会自己申请管理员权限复制到 Plug-ins 目录。重启 Illustrator 即可。
 
 卸载：`install_aip.bat /u`。
@@ -170,7 +179,7 @@ CDR 版与本插件的对应关系：
 
 | CorelDRAW 版 (`boxAutoGroup.cpp`) | 本插件 | 说明 |
 | --- | --- | --- |
-| `GET_BOUNDING_BOX` | `sAIArt->GetArtBounds` | AI 返回 `AIRealRect`（Y 向上，单位 pt） |
+| `GET_BOUNDING_BOX` | `sAIArt->GetArtTransformBounds(art, NULL, kVisibleBounds, …)` | AI 返回 `AIRealRect`（Y 向上，单位 pt）；取剪切蒙板后的可见边界，辅助线计入（v1.0.5 起） |
 | `expand_bounding_boxes` | `sg::Expand` | 容差 > 0 外扩，< 0 内缩 |
 | `isOverlapped` | `sg::Overlaps` | 严格 AABB 相交，仅贴边不算 |
 | `find` / `unionSet` | `sg::UnionFind` | 路径压缩 + 按秩合并 |
@@ -200,7 +209,7 @@ n=20000  组数=16402  相交测试=878790  耗时=10.6 ms
 已验证（本机可复现）：
 
 - **真 SDK 编译通过**：`build_cl.bat "D:\AI2023SDK"` → `bin\Release\AiSmartGroup.aip`，
-  59,904 字节，machine = x64，导出表里只有 `PluginMain`。
+  98,304 字节，machine = x64，导出表里只有 `PluginMain`。
 - **PiPL 资源回读**：`PIPL/PLUGIN` 共 112 字节，内容
   `ADBEivrs=2 / ADBEwx86="PluginMain" / ADBEkind='SPEA' / ADBEpinm="AI Smart Group"`，
   与 Illustrator 2023 自带官方插件的格式逐字节一致。
@@ -420,3 +429,113 @@ corresponds to a layer or a sublayer*），展开它只是枚举子对象，建�
 
 - `选择：你选中了 1 个群组/子图层，已展开为 N 个对象（新组留在这个容器内部）。`
 - `选择：在群组内部操作，只处理你选中的 N 个对象。` —— 说明是按局部选择处理的
+
+## 12. v1.0.5 改了什么（蒙板边界 + 辅助线 + 作者信息）
+
+### 作者信息
+
+| 位置 | 内容 |
+| --- | --- |
+| 版本资源（文件属性 → 详细信息） | `CompanyName` / `Author` = `兰雅 lyvba.com`，`ProductName` = `兰雅智能群组`，`LegalCopyright` = `Copyright (C) 2026 兰雅 lyvba.com` |
+| 子菜单 | 窗口 → 实用程序 → **兰雅智能群组**（内部组名仍是 `AI Smart Group Group`，改它等于换插件，不动） |
+| 参数对话框 | 标题「兰雅智能群组」，底部一行「外框＝剪切蒙板后的可见边界；  作者：兰雅  lyvba.com」 |
+| 关于 / 诊断 / 所有提示框标题 | 兰雅智能群组 1.0.5 |
+| 撤销步名称 | 兰雅智能群组 |
+
+改作者信息只需要动 `src/Plugin.h` 里的 `SG_PLUGIN_AUTHOR` / `SG_PLUGIN_SITE`，
+和 `res/SmartGroup.rc` 的 `VERSIONINFO` 两处。
+
+### 外框改按"蒙板边界"算
+
+SDK 里 `GetArtBounds()` 的定义（`AIArt.h` 原文）是：
+
+```c
+/** This function has the same behavior as GetArtTransformBounds()
+    with a null transform and kVisibleBounds|kExcludeGuideBounds. */
+AIAPI AIErr (*GetArtBounds) ( AIArtHandle art, AIRealRect *bounds );
+```
+
+也就是说它是"**排掉辅助线**的可见框"。而真正能拿到蒙板边界的接口是带 flags 的那个：
+
+```c
+AIAPI AIErr (*GetArtTransformBounds) ( AIArtHandle art, AIRealMatrix *transform,
+                                       ai::int32 flags, AIRealRect *bounds );
+```
+
+| 需求 | flags | 说明 |
+| --- | --- | --- |
+| 蒙板裁过的可见边界 + 辅助线计入 | `kVisibleBounds`（= 0x0000） | v1.0.5 默认走这条 |
+| 只要看得见的图形（老行为） | `kVisibleBounds \| kExcludeGuideBounds` | 选项取消勾选时用 |
+| 可见框为空时的兜底 | `kControlBounds` | 忽略蒙板与描边，辅助线仍在里面 |
+
+所以取框变成三级阶梯（`src/SmartGroup.cpp` 的 `SGGetArtRect`）：
+
+```
+① GetArtTransformBounds(kVisibleBounds)             ← 蒙板裁剪 + 含辅助线
+   └ 若是“剪切蒙版组”，再和蒙板自己的框取交集         ← SGClipMaskRect 兜底
+② GetArtTransformBounds(kControlBounds)             ← ① 是空框（例如群组里只剩辅助线）
+③ GetArtBounds()                                    ← 最后的兼容兜底
+```
+
+空框的判定是“宽和高都不大于 0”，所以横向/纵向的一条线不会被误当成空对象。
+
+### 蒙板兜底：为什么要自己再找一次蒙板
+
+`kVisibleBounds` 按设计就该裁掉蒙板外面的部分，但实际文件里（蒙板是复合路径/文字，
+或缓存框没刷新）会返回没裁过的框。所以插件对**剪切蒙版组**额外做一步：
+
+1. 用 `GetArtUserAttr(group, kArtIsClipMask)` 判断这个组是不是剪切蒙版组；
+2. 在直接子对象里找带 `kArtIsClipMask` 的蒙板（多个蒙板取交集），取它的 `kControlBounds`；
+3. 只有"可见框超出了蒙板框"时才取**交集**——可见框本来就正确时一个点都不改。
+
+也就是说：SDK 裁得对 → 采用 SDK 的结果；SDK 没裁 → 用蒙板框补上。
+统计框里 `N 个剪切蒙版对象的外框按蒙板收窄过` 就是这一步真正生效的次数。
+
+### 辅助线处理
+
+`kVisibleBounds` 默认就把辅助线算进边界，只有显式加 `kExcludeGuideBounds` 才排除。
+所以：
+
+- 物件本身是路径、旁边/里面挂了一条辅助线 → 外框包含那条辅助线；
+- 群组里用 `Ctrl+5`（建立辅助线）把某个物件转成了辅助线 → 这条辅助线的范围同样计入群组外框，
+  **"以辅助线大小当作物件边界"**；
+- 群组里*只*装着辅助线时，① 可能返回空框，② 会用几何边界补上，不会被当成空对象丢掉。
+
+想确认规则真的生效，看两处：
+
+1. 统计框多了一行：
+
+   ```
+   外框：按剪切蒙板后的可见边界计算（辅助线计入），其中 N 个对象的外框因辅助线而变大；M 个剪切蒙版对象的外框按蒙板收窄过
+   ```
+
+   `N` 是"含辅助线 / 不含辅助线"两次取框结果不同的对象数——**N > 0 说明确实吃到了辅助线**；
+   `M` 是"可见框超出蒙板框、被蒙板收窄"的对象数——**M > 0 说明 SDK 自己没裁干净，是插件的蒙板兜底起了作用**。
+2. 日志 `%TEMP%\AiSmartGroup.log`：
+
+   ```
+   done: items=.. bounds[visible=.. control=.. legacy=.. guideAffected=.. maskClipped=.. includeGuides=1]
+   bounds: art 0000020... has guide(s) in bounds [...] vs no-guide [...]
+   bounds: art 0000020... clip group: visible [...] -> mask [...] (masks=1)
+   ```
+
+   `guideAffected` / `maskClipped` 和统计框里的 N / M 一一对应；逐条 `bounds:` 行给出了两次框的具体数值，
+   怀疑哪个对象判错时可以直接比对。
+
+### 这一版验证到哪一步
+
+已在本机跑通：
+
+- `build_cl.bat "D:\AI2023SDK"` 真 SDK 编译通过，产物 `bin\Release\AiSmartGroup.aip`（x64，98,304 字节），
+  `PIPL/PLUGIN` 资源在（`python tools\pe_pipl_dump.py` 检查通过）；
+- 版本资源回读：`CompanyName=兰雅 lyvba.com`、`ProductName=兰雅智能群组`、`ProductVersion=1.0.5.0`
+  （`(Get-Item xxx.aip).VersionInfo`）；
+- 对话框资源用 Win32 真建出来量过（`test/dlgtest.c`）：标题「兰雅智能群组」、新复选框
+  `辅助线计入外框（含物件转成的辅助线）` 在选项框内、作者行与两个按钮都不越界，
+  中文无乱码。
+
+还需要你在 Illustrator 里点一遍确认（本机没有写 `Program Files\...\Plug-ins` 的权限）：
+
+1. 找一张**带剪切蒙版**的图：蒙板外的图形很长但被裁掉了 → 插件不该再把它和远处对象并在一起；
+2. 找一个群组，里面用 `Ctrl+5` 把某个方块转成辅助线 → 分组时该群组的外框应覆盖到辅助线；
+3. 打开统计，看「其中 N 个对象的外框因辅助线而变大」这一行的 N 是否符合预期。

@@ -3,7 +3,7 @@
 //
 // 流程（与 CorelDRAW 版 Box_AutoGroup 一一对应）：
 //   1. 取当前选择，剔除“父级也在选择里”的对象（避免拆散已有群组）
-//   2. 取每个对象所在图层 + 外框（GetArtBounds）
+//   2. 取每个对象所在图层 + 外框（按剪切蒙板后的可见边界，辅助线一并计入）
 //   3. 按容差扩张/收缩外框（expand_bounding_boxes）
 //   4. Union-Find + 扫描线聚类（isOverlapped + unionSet）
 //   5. 每组建一个 kGroupArt，按“图层内绘制顺序”依次移进去，保持前后关系
@@ -86,7 +86,7 @@ void SGSayf(const wchar_t* fmt, ...)
     va_start(ap, fmt);
     _vsnwprintf_s(buf, _countof(buf), _TRUNCATE, fmt, ap);
     va_end(ap);
-    ::MessageBoxW(SGMainWindow(), buf, L"智能群组  " SG_PLUGIN_VERSION_W,
+    ::MessageBoxW(SGMainWindow(), buf, SG_PLUGIN_TITLE_W,
                   MB_OK | MB_ICONINFORMATION);
 }
 
@@ -343,10 +343,231 @@ ASErr SGCollectSelection(std::vector<AIArtHandle>& items,
     return err;
 }
 
-// 取外框（AI 坐标：Y 向上，单位 pt）
-bool SGGetArtRect(AIArtHandle art, sg::Rect& r)
+//----------------------------------------------------------------------------
+// 外框（v1.0.5 起的新规则）
+//
+// 老代码用 sAIArt->GetArtBounds()，它的定义等价于
+//     GetArtTransformBounds(art, NULL, kVisibleBounds | kExcludeGuideBounds)
+// 也就是“排掉辅助线”的可见框。两个实测问题都出在这两个 flag 上：
+//
+//   1) 剪切蒙版：物件被蒙板裁过之后，真正看得见的是蒙板里的那一块。
+//      走 GetArtBounds 拿到的是缓存框，蒙板外被裁掉的图形照样算进去，
+//      框就偏大 → 明明隔着一段距离的两个物件也会被并成一组。
+//      改用 GetArtTransformBounds(kVisibleBounds, NULL) 直接按“蒙板后的可见
+//      边界”算，框就是屏幕上看到的那个范围。
+//
+//   2) 辅助线：物件或群组里如果有辅助线（包括 View > Guides > Make Guides
+//      把物件转成的辅助线），那条线也是这个物件的一部分，边界必须算上它，
+//      否则框会缩到只剩图形本体，甚至缩成一个空框被当成“空对象”丢掉。
+//      kVisibleBounds 默认就把辅助线算进去 —— 只有显式加 kExcludeGuideBounds
+//      才会排除，而 GetArtBounds 恰好就是这么干的。
+//
+// 所以这里的三级取框：
+//   ① kVisibleBounds                     蒙板裁剪 + 含辅助线（默认，用户要的）
+//                                        且对“剪切蒙版组”再用蒙板自己的框兜一道：
+//                                        可见框比蒙板框还大就取交集（见 SGClipMaskRect）
+//   ② kControlBounds                     可见框为空时退到几何框（忽略蒙板/描边，
+//                                        辅助线仍在里面，保证“只装着辅助线的
+//                                        群组”也能拿到真实的边界）
+//   ③ GetArtBounds                       最后的兼容兜底
+//----------------------------------------------------------------------------
+
+// 取框过程中各条路径用了几次（写进统计框和日志，方便确认规则真的生效）
+struct SGRectStats {
+    int visible       = 0;   // ① 蒙板可见边界
+    int control       = 0;   // ② 几何边界兜底（可见框为空）
+    int legacy        = 0;   // ③ 老接口兜底
+    int guideAffected = 0;   // 含 / 不含辅助线的结果不同 → 确实吃到了辅助线
+    int maskClipped   = 0;   // 可见框比蒙板还大，被蒙板框裁掉过 → 蒙板规则真的生效
+};
+
+// 用指定 flags 取一次框；失败返回 false
+bool SGTryArtBounds(AIArtHandle art, ai::int32 flags, sg::Rect& out)
 {
-    if (!sAIArt) return false;
+    if (!sAIArt || !art || !sAIArt->GetArtTransformBounds) return false;
+
+    AIRealRect b;
+    b.left = b.top = b.right = b.bottom = 0.0;
+
+    const ASErr err = sAIArt->GetArtTransformBounds(art, nullptr, flags, &b);
+    if (err != kNoErr) {
+        SGLog("GetArtTransformBounds(art=%p, flags=0x%X) failed (err %d)",
+              (void*)art, (unsigned)flags, (int)err);
+        return false;
+    }
+
+    out.left   = b.left;
+    out.right  = b.right;
+    out.bottom = b.bottom;
+    out.top    = b.top;
+    sg::Normalize(out);
+    return true;
+}
+
+// 空框：宽高都不大于 0（注意横向/纵向的一条线只有一个方向是 0，不算空）
+inline bool SGIsEmptyRect(const sg::Rect& r)
+{
+    return sg::Width(r) <= 0.0 && sg::Height(r) <= 0.0;
+}
+
+inline bool SGRectNearlySame(const sg::Rect& a, const sg::Rect& b, double eps = 0.01)
+{
+    return std::fabs(a.left - b.left)     <= eps &&
+           std::fabs(a.right - b.right)   <= eps &&
+           std::fabs(a.bottom - b.bottom) <= eps &&
+           std::fabs(a.top - b.top)       <= eps;
+}
+
+// outer 是否完整包住 inner
+inline bool SGRectContains(const sg::Rect& outer, const sg::Rect& inner, double eps = 0.01)
+{
+    return inner.left   >= outer.left   - eps &&
+           inner.right  <= outer.right  + eps &&
+           inner.bottom >= outer.bottom - eps &&
+           inner.top    <= outer.top    + eps;
+}
+
+inline sg::Rect SGRectIntersect(const sg::Rect& a, const sg::Rect& b)
+{
+    sg::Rect r;
+    r.left   = (a.left   > b.left)   ? a.left   : b.left;
+    r.right  = (a.right  < b.right)  ? a.right  : b.right;
+    r.bottom = (a.bottom > b.bottom) ? a.bottom : b.bottom;
+    r.top    = (a.top    < b.top)    ? a.top    : b.top;
+    return r;
+}
+
+//----------------------------------------------------------------------------
+// 剪切蒙版组：直接拿"蒙板自己的框"当物件的边界
+//
+// kVisibleBounds 按设计就该裁掉蒙板外面的部分，但实测有些文件（缓存框没刷新、
+// 或者蒙板本身是复合路径/文字）会返回没裁过的框，框会明显偏大 —— 明明隔着很远的
+// 两个物件因此被并到一起。这里按 SDK 的语义自己找一遍蒙板对象（直接子对象里带
+// kArtIsClipMask 的那个/那几个），用它的几何框兜住：只在可见框"大到超出蒙板"
+// 的时候取交集，所以可见框本来就正确时一个点都不会改。
+//
+// 多个蒙板时取交集；蒙板数量、命中次数都会写日志。
+//----------------------------------------------------------------------------
+bool SGClipMaskRect(AIArtHandle art, sg::Rect& out, int* maskCount = nullptr)
+{
+    if (!sAIArt || !art || !SGIsGroupArt(art)) return false;
+
+    ai::int32 groupAttr = 0;
+    if (sAIArt->GetArtUserAttr(art, kArtIsClipMask, &groupAttr) != kNoErr) return false;
+    if ((groupAttr & kArtIsClipMask) == 0) return false;      // 不是剪切蒙版组
+
+    std::vector<AIArtHandle> kids;
+    SGCollectChildren(art, kids);
+    if (kids.empty()) return false;
+
+    bool     any = false;
+    sg::Rect acc;
+    int      n = 0;
+
+    for (AIArtHandle k : kids) {
+        ai::int32 attr = 0;
+        if (sAIArt->GetArtUserAttr(k, kArtIsClipMask, &attr) != kNoErr) continue;
+        if ((attr & kArtIsClipMask) == 0) continue;
+
+        // 蒙板是"剪切范围"本身，用几何框（kControlBounds）：不带描边、不跟着蒙板自己再裁
+        sg::Rect r;
+        if (!SGTryArtBounds(k, kControlBounds, r) || SGIsEmptyRect(r)) continue;
+
+        if (!any) { acc = r; any = true; }
+        else      { acc = SGRectIntersect(acc, r); }
+        ++n;
+    }
+
+    if (!any || SGIsEmptyRect(acc)) return false;
+    sg::Normalize(acc);
+    out = acc;
+    if (maskCount) *maskCount = n;
+    return true;
+}
+
+// 取外框（AI 坐标：Y 向上，单位 pt）。stats 可为 nullptr。
+bool SGGetArtRect(AIArtHandle art, sg::Rect& r, SGRectStats* stats = nullptr)
+{
+    if (!sAIArt || !art) return false;
+
+    // ---- ① 蒙板后的可见边界（kVisibleBounds 默认已含辅助线）----
+    sg::Rect vis;
+    const bool hasVis = SGTryArtBounds(art, kVisibleBounds, vis);
+
+    // “排掉辅助线”的那一份：关掉选项时用它；开着选项时只用来做统计（确认辅助线生效）
+    const bool wantNoGuide = !gOptions.includeGuides || (stats != nullptr);
+    sg::Rect noGuide;
+    const bool hasNoGuide = wantNoGuide &&
+        SGTryArtBounds(art, kVisibleBounds | kExcludeGuideBounds, noGuide);
+
+    if (!gOptions.includeGuides && hasNoGuide && !SGIsEmptyRect(noGuide)) {
+        r = noGuide;                       // 用户在选项里主动要求不计辅助线
+        if (stats) ++stats->visible;
+        return true;
+    }
+
+    if (hasVis && !SGIsEmptyRect(vis)) {
+        // 先留一份“蒙板兜底前”的框：下面比较辅助线时要用原始值，
+        // 否则会被蒙板收窄的影响混进来，统计就不准了。
+        const sg::Rect visFull = vis;
+
+        // 剪切蒙版组：可见框比蒙板框还大 → 说明没裁干净，用蒙板框把它兜住。
+        // 可见框本来就正确时 SGRectContains 成立，这里什么都不改。
+        {
+            int      masks = 0;
+            sg::Rect mask;
+            if (SGClipMaskRect(art, mask, &masks) && !SGRectContains(mask, vis)) {
+                const sg::Rect clipped = SGRectIntersect(vis, mask);
+                if (!SGIsEmptyRect(clipped)) {
+                    SGLog("bounds: art %p clip group: visible [%.3f,%.3f,%.3f,%.3f] "
+                          "-> mask [%.3f,%.3f,%.3f,%.3f] (masks=%d)",
+                          (void*)art, vis.left, vis.bottom, vis.right, vis.top,
+                          clipped.left, clipped.bottom, clipped.right, clipped.top, masks);
+                    vis = clipped;
+                    if (stats) ++stats->maskClipped;
+                }
+            }
+        }
+
+        r = vis;
+        if (stats) ++stats->visible;
+
+        // 两份结果不一样 → 这个物件确实带了辅助线，边界因为辅助线被撑大了。
+        // 只做统计/日志，不影响取到的框。
+        if (gOptions.includeGuides && stats &&
+            hasNoGuide && !SGIsEmptyRect(noGuide) && !SGRectNearlySame(visFull, noGuide)) {
+            ++stats->guideAffected;
+            SGLog("bounds: art %p has guide(s) in bounds "
+                  "[%.3f,%.3f,%.3f,%.3f] vs no-guide [%.3f,%.3f,%.3f,%.3f]",
+                  (void*)art, visFull.left, visFull.bottom, visFull.right, visFull.top,
+                  noGuide.left, noGuide.bottom, noGuide.right, noGuide.top);
+        }
+        return true;
+    }
+
+    // 可见框为空但“排掉辅助线”的框有内容：说明这个对象只剩下辅助线之外的东西
+    if (hasNoGuide && !SGIsEmptyRect(noGuide)) {
+        r = noGuide;
+        if (stats) ++stats->visible;
+        return true;
+    }
+
+    // ---- ② 可见框为空：退到几何边界（忽略蒙板与描边，辅助线仍在）----
+    sg::Rect ctl;
+    if (SGTryArtBounds(art, kControlBounds, ctl) && !SGIsEmptyRect(ctl)) {
+        r = ctl;
+        if (stats) ++stats->control;
+        SGLog("bounds: art %p visible bounds empty -> geometry [%.3f,%.3f,%.3f,%.3f]",
+              (void*)art, ctl.left, ctl.bottom, ctl.right, ctl.top);
+        return true;
+    }
+
+    // ---- ③ 老接口兜底 ----
+    if (hasVis) {                       // 有框但宽高都是 0：单点对象，照原样返回
+        r = vis;
+        if (stats) ++stats->visible;
+        return true;
+    }
 
     AIRealRect b;
     b.left = b.top = b.right = b.bottom = 0.0;
@@ -361,6 +582,7 @@ bool SGGetArtRect(AIArtHandle art, sg::Rect& r)
     r.bottom = b.bottom;
     r.top    = b.top;
     sg::Normalize(r);
+    if (stats) ++stats->legacy;
     return true;
 }
 
@@ -629,12 +851,14 @@ ASErr SGCmdSmartGroup(bool showDialog)
     }
 
     // ---- 1. 外框 + 图层 + 父级 ----
+    // 外框规则见上面 SGGetArtRect 的注释：按剪切蒙板后的可见边界，辅助线计入。
     std::vector<SGItem> items;
     items.reserve(selected.size());
+    SGRectStats bstats;
 
     for (AIArtHandle a : selected) {
         sg::Rect r;
-        if (!SGGetArtRect(a, r)) continue;
+        if (!SGGetArtRect(a, r, &bstats)) continue;
         if (sg::Width(r) <= 0.0 && sg::Height(r) <= 0.0) {
             SGLog("skip zero-size art %p", (void*)a);
             continue;                       // 空群组 / 单点对象
@@ -674,7 +898,7 @@ ASErr SGCmdSmartGroup(bool showDialog)
             L"只框选那几个对象，再执行一次。\n\n继续吗？",
             (int)items.size());
 
-        if (::MessageBoxW(SGMainWindow(), q, L"智能群组  确认",
+        if (::MessageBoxW(SGMainWindow(), q, L"兰雅智能群组  确认",
                           MB_YESNO | MB_ICONWARNING) != IDYES) {
             SGLog("ABORT: user cancelled big-group expansion (%d objects)", (int)items.size());
             return kNoErr;
@@ -784,7 +1008,7 @@ ASErr SGCmdSmartGroup(bool showDialog)
     const auto tClustered = std::chrono::high_resolution_clock::now();
 
     // ---- 4. 建组 ----
-    SGSetUndoText("智能群组");
+    SGSetUndoText("兰雅智能群组");
 
     std::vector<AIArtHandle> results;
     results.reserve(clusters.size());
@@ -838,11 +1062,34 @@ ASErr SGCmdSmartGroup(bool showDialog)
     const double msCluster = std::chrono::duration<double, std::milli>(tClustered - tStart).count();
     const double msTotal   = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
 
-    SGLog("done: items=%d groups=%d solo=%d split=%d failed=%d tolPt=%.3f ms=%.1f",
+    SGLog("done: items=%d groups=%d solo=%d split=%d failed=%d tolPt=%.3f ms=%.1f "
+          "bounds[visible=%d control=%d legacy=%d guideAffected=%d maskClipped=%d includeGuides=%d]",
           (int)items.size(), groupCount, soloCount, splitCount, failCount,
-          tolerance, msTotal);
+          tolerance, msTotal, bstats.visible, bstats.control, bstats.legacy,
+          bstats.guideAffected, bstats.maskClipped, gOptions.includeGuides ? 1 : 0);
 
     const wchar_t* unitName = (gOptions.unit == 0) ? L"mm" : L"pt";
+
+    // 外框是怎么算的（蒙板 / 辅助线这两条规则用户要能确认真的生效）
+    wchar_t boundsNote[768] = { 0 };
+    {
+        wchar_t tail[320] = { 0 };
+        if (bstats.maskClipped > 0)
+            _snwprintf_s(tail, _countof(tail), _TRUNCATE,
+                         L"；%d 个剪切蒙版对象的外框按蒙板收窄过", bstats.maskClipped);
+        if (bstats.control > 0) {
+            wchar_t more[160] = { 0 };
+            _snwprintf_s(more, _countof(more), _TRUNCATE,
+                         L"；另有 %d 个对象可见边界为空（多半只装着辅助线），已按几何边界兜底",
+                         bstats.control);
+            wcsncat_s(tail, _countof(tail), more, _TRUNCATE);
+        }
+        _snwprintf_s(boundsNote, _countof(boundsNote), _TRUNCATE,
+                     L"\n外框：按剪切蒙板后的可见边界计算（辅助线%s），"
+                     L"其中 %d 个对象的外框因辅助线而变大%s",
+                     gOptions.includeGuides ? L"计入" : L"不计入",
+                     bstats.guideAffected, tail);
+    }
 
     // 选择是怎么解析出来的（选到群组时自动展开过，得让用户知道）
     wchar_t selNote[512] = { 0 };
@@ -864,16 +1111,18 @@ ASErr SGCmdSmartGroup(bool showDialog)
 
     if (mustReport) {
         if (groupCount == 0 && failCount == 0) {
-            SGSayf(L"共处理 %d 个对象，没有找到互相重叠的对象。%s\n\n"
+            SGSayf(L"共处理 %d 个对象，没有找到互相重叠的对象。%s%s\n\n"
                    L"当前容差 %.2f %s。\n"
                    L"如果希望把“靠得比较近”的对象也并成一组，请把容差调大（例如 1~3 mm）。",
-                   (int)items.size(), selNote, gOptions.tolerance, unitName);
+                   (int)items.size(), selNote, boundsNote,
+                   gOptions.tolerance, unitName);
         } else if (groupCount == 0 && failCount > 0) {
             SGSayf(L"处理对象：%d 个\n"
-                   L"生成群组：0 组（%d 组创建失败，已回滚）%s\n\n"
+                   L"生成群组：0 组（%d 组创建失败，已回滚）%s%s\n\n"
                    L"常见原因：对象在锁定的图层、选到了隔离模式外的对象，\n"
                    L"或对象被“复合路径/符号”限制。\n\n日志：%s",
-                   (int)items.size(), failCount, selNote, SGLogPathW().c_str());
+                   (int)items.size(), failCount, selNote, boundsNote,
+                   SGLogPathW().c_str());
         } else {
             wchar_t extra[1024] = { 0 };
             if (failCount > 0) {
@@ -889,11 +1138,11 @@ ASErr SGCmdSmartGroup(bool showDialog)
                    L"生成群组：%d 组（另有 %d 个对象单独保留）\n"
                    L"容差：%.2f %s（= %.2f pt）\n"
                    L"碰撞检测：%lld 对象对，合并 %lld 次\n"
-                   L"耗时：聚类 %.1f ms，总计 %.1f ms%s%s",
+                   L"耗时：聚类 %.1f ms，总计 %.1f ms%s%s%s",
                    (int)items.size(), groupCount, soloCount,
                    gOptions.tolerance, unitName, tolerance,
                    stats.pairTests, stats.unions,
-                   msCluster, msTotal, selNote, extra);
+                   msCluster, msTotal, selNote, boundsNote, extra);
         }
     }
 
@@ -981,8 +1230,10 @@ ASErr SGCmdPreviewBoxes()
     SGLog("preview: %d box(es), tolPt=%.3f", made, tolerance);
 
     SGSayf(L"已生成 %d 个容差框（容差 %.2f %s）。\n"
+           L"外框取剪切蒙板后的可见边界，辅助线%s。\n"
            L"这些是普通图形，看完直接按 Delete 删除即可。",
-           made, gOptions.tolerance, (gOptions.unit == 0) ? L"mm" : L"pt");
+           made, gOptions.tolerance, (gOptions.unit == 0) ? L"mm" : L"pt",
+           gOptions.includeGuides ? L"已计入" : L"不计入");
     return kNoErr;
 }
 
@@ -1016,11 +1267,14 @@ ASErr SGCmdDiagnostics()
 
     wchar_t buf[2048] = { 0 };
     _snwprintf_s(buf, _countof(buf), _TRUNCATE,
-        L"AI Smart Group " SG_PLUGIN_VERSION_W L"  诊断\n"
+        L"兰雅智能群组 " SG_PLUGIN_VERSION_W L"  诊断\n"
+        L"（" SG_PLUGIN_AUTHOR_W L"）\n"
         L"————————————————————\n"
         L"文档：%s\n"
         L"当前选择：%d 个对象（顶层 %d 个，分布在 %d 个图层）%s\n"
-        L"参数：容差 %.2f %s（= %.3f pt），同图层=%s，选中结果=%s\n\n"
+        L"参数：容差 %.2f %s（= %.3f pt），同图层=%s，选中结果=%s\n"
+        L"     辅助线计入外框=%s\n"
+        L"外框：剪切蒙板后的可见边界；辅助线%s\n\n"
         L"套件：Art %s / ArtSet %s / Menu %s / Undo %s\n"
         L"      Doc %s / Path %s / PathStyle %s / Layer %s\n\n"
         L"日志文件（每次执行都会追加）：\n%s",
@@ -1030,21 +1284,23 @@ ASErr SGCmdDiagnostics()
         gOptions.ToleranceInPoints(),
         gOptions.sameLayer ? L"是" : L"否",
         gOptions.selectResult ? L"是" : L"否",
+        gOptions.includeGuides ? L"是" : L"否",
+        gOptions.includeGuides ? L"计入" : L"不计入",
         sAIArt ? L"OK" : L"NULL", sAIArtSet ? L"OK" : L"NULL",
         sAIMenu ? L"OK" : L"NULL", sAIUndo ? L"OK" : L"NULL",
         sAIDocument ? L"OK" : L"NULL", sAIPath ? L"OK" : L"NULL",
         sAIPathStyle ? L"OK" : L"NULL", sAILayer ? L"OK" : L"NULL",
         SGLogPathW().c_str());
 
-    SGLog("diagnostics: doc=%d selected=%d top=%d layers=%d tolPt=%.3f "
+    SGLog("diagnostics: doc=%d selected=%d top=%d layers=%d tolPt=%.3f includeGuides=%d "
           "suites[art=%d set=%d menu=%d undo=%d doc=%d path=%d style=%d layer=%d]",
           hasDoc ? 1 : 0, (int)allSelected.size(), (int)selected.size(),
-          (int)layers.size(), gOptions.ToleranceInPoints(),
+          (int)layers.size(), gOptions.ToleranceInPoints(), gOptions.includeGuides ? 1 : 0,
           sAIArt != nullptr, sAIArtSet != nullptr, sAIMenu != nullptr,
           sAIUndo != nullptr, sAIDocument != nullptr, sAIPath != nullptr,
           sAIPathStyle != nullptr, sAILayer != nullptr);
 
-    ::MessageBoxW(SGMainWindow(), buf, L"智能群组  诊断", MB_OK | MB_ICONINFORMATION);
+    ::MessageBoxW(SGMainWindow(), buf, L"兰雅智能群组  诊断", MB_OK | MB_ICONINFORMATION);
     return kNoErr;
 }
 
@@ -1054,12 +1310,17 @@ ASErr SGCmdDiagnostics()
 ASErr SGCmdAbout()
 {
     ::MessageBoxW(SGMainWindow(),
-        L"AI Smart Group  " SG_PLUGIN_VERSION_W L"\n\n"
-        L"按外框重叠关系自动群组对象。算法为 Union-Find（并查集）\n"
-        L"合并相交的 AABB，并用扫描线剪枝把两两比较降到接近 O(n log n)。\n\n"
+        L"兰雅智能群组  " SG_PLUGIN_VERSION_W L"\n"
+        L"—— 按蒙板边界与辅助线自动群组 ——\n\n"
+        L"作者：" SG_PLUGIN_AUTHOR_W L"\n"
+        L"站点：lyvba.com\n\n"
+        L"按外框重叠关系自动群组对象。外框取“剪切蒙板后的可见边界”，\n"
+        L"物件/群组里的辅助线（含物件转成的辅助线）同样计入边界。\n"
+        L"算法为 Union-Find（并查集）合并相交的 AABB，并用扫描线剪枝\n"
+        L"把两两比较降到接近 O(n log n)。\n\n"
         L"适用：Adobe Illustrator 2023 (27.x) / 64 位 AIP\n"
         L"参数会记录在 HKEY_CURRENT_USER\\Software\\AI Smart Group\n\n"
         L"日志：%TEMP%\\AiSmartGroup.log",
-        L"关于 智能群组", MB_OK | MB_ICONINFORMATION);
+        L"关于 兰雅智能群组", MB_OK | MB_ICONINFORMATION);
     return kNoErr;
 }

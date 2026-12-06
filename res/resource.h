@@ -17,5 +17,7 @@
 #define IDC_CHK_SAMELAYER     1003
 #define IDC_CHK_SELECT        1004
 #define IDC_CHK_REPORT        1005
+#define IDC_CHK_GUIDES        1006   // 辅助线（含物件转成的辅助线）计入外框
+#define IDC_AUTHOR            1007   // 对话框底部的作者信息（只显示，不处理）
 
 #endif // SG_RESOURCE_H

@@ -2,10 +2,14 @@
 setlocal
 rem ===========================================================================
 rem  install_aip.bat  -- copy AiSmartGroup.aip into Illustrator's Plug-ins folder
+rem                      (兰雅智能群组 · 作者 兰雅 lyvba.com)
 rem
 rem  double-click it (it will ask for administrator rights by itself)
 rem  run with /u to uninstall
 rem ===========================================================================
+
+rem 这个文件是 UTF-8 存的，先切到 65001，下面回显的中文才不会乱码
+chcp 65001 >nul
 
 set "SRC=%~dp0bin\Release\AiSmartGroup.aip"
 set "DST=C:\Program Files\Adobe\Adobe Illustrator 2023\Plug-ins"
@@ -50,7 +54,9 @@ echo  Installed: %TARGET%
 for %%F in ("%TARGET%") do echo  Size     : %%~zF bytes
 echo.
 echo  Restart Illustrator, then the menu is at:
-echo     Window ^> Utilities ^> 智能群组     ^(窗口 ^> 实用程序 ^> 智能群组^)
+echo     Window ^> Utilities ^> 兰雅智能群组     ^(窗口 ^> 实用程序 ^> 兰雅智能群组^)
+echo.
+echo  作者 兰雅 · lyvba.com
 echo.
 echo  If nothing shows up there, open the menu item "诊断信息..." (it also
 echo  writes %%TEMP%%\AiSmartGroup.log) and send that log back.

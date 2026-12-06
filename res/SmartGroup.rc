@@ -14,9 +14,9 @@
 //----------------------------------------------------------------------------
 // 参数对话框
 //----------------------------------------------------------------------------
-SG_IDD_OPTIONS DIALOGEX 0, 0, 244, 146
+SG_IDD_OPTIONS DIALOGEX 0, 0, 244, 168
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "智能群组"
+CAPTION "兰雅智能群组"
 FONT 9, "Microsoft YaHei UI", 400, 0, 0x86
 BEGIN
     GROUPBOX        "容差", IDC_STATIC, 7, 7, 230, 46
@@ -29,25 +29,30 @@ BEGIN
     LTEXT           "正数＝向外扩张，负数＝向内收缩；0＝只按实际外框判断",
                     IDC_STATIC, 16, 39, 212, 9
 
-    GROUPBOX        "选项", IDC_STATIC, 7, 58, 230, 54
+    GROUPBOX        "选项", IDC_STATIC, 7, 58, 230, 70
 
     CONTROL         "只在同一图层内群组", IDC_CHK_SAMELAYER, "Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP, 16, 72, 140, 11
+                    BS_AUTOCHECKBOX | WS_TABSTOP, 16, 71, 140, 11
     CONTROL         "完成后选中结果", IDC_CHK_SELECT, "Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP, 16, 87, 140, 11
+                    BS_AUTOCHECKBOX | WS_TABSTOP, 16, 85, 140, 11
     CONTROL         "完成后显示统计信息", IDC_CHK_REPORT, "Button",
-                    BS_AUTOCHECKBOX | WS_TABSTOP, 16, 101, 140, 11
+                    BS_AUTOCHECKBOX | WS_TABSTOP, 16, 99, 140, 11
+    CONTROL         "辅助线计入外框（含物件转成的辅助线）", IDC_CHK_GUIDES, "Button",
+                    BS_AUTOCHECKBOX | WS_TABSTOP, 16, 113, 212, 11
 
-    DEFPUSHBUTTON   "确定", IDOK, 126, 121, 50, 16
-    PUSHBUTTON      "取消", IDCANCEL, 187, 121, 50, 16
+    DEFPUSHBUTTON   "确定", IDOK, 126, 134, 50, 16
+    PUSHBUTTON      "取消", IDCANCEL, 187, 134, 50, 16
+
+    LTEXT           "外框＝剪切蒙板后的可见边界；  作者：兰雅  lyvba.com",
+                    IDC_AUTHOR, 16, 155, 212, 9
 END
 
 //----------------------------------------------------------------------------
 // 版本信息
 //----------------------------------------------------------------------------
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION    1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION    1,0,5,0
+ PRODUCTVERSION 1,0,5,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         VOS_NT_WINDOWS32
@@ -58,13 +63,16 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "CompanyName",      "AI Smart Group"
-            VALUE "FileDescription",  "AI Smart Group - box based auto grouping for Illustrator"
-            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "CompanyName",      "兰雅 lyvba.com"
+            VALUE "Author",           "兰雅 lyvba.com"
+            VALUE "LegalCopyright",   "Copyright (C) 2026 兰雅  lyvba.com"
+            VALUE "FileDescription",  "兰雅智能群组 (AI Smart Group) - 按蒙板边界与辅助线自动群组 / box based auto grouping for Illustrator"
+            VALUE "FileVersion",      "1.0.5.0"
             VALUE "InternalName",     "AiSmartGroup"
             VALUE "OriginalFilename", "AiSmartGroup.aip"
-            VALUE "ProductName",      "AI Smart Group"
-            VALUE "ProductVersion",   "1.0.0.0"
+            VALUE "ProductName",      "兰雅智能群组"
+            VALUE "ProductVersion",   "1.0.5.0"
+            VALUE "Comments",         "外框取剪切蒙板后的可见边界，辅助线（含物件转成的辅助线）计入边界。 https://lyvba.com"
         END
     END
     BLOCK "VarFileInfo"
