@@ -1,0 +1,11 @@
+WorkBuddy开发Adobe Illustrator 2023 AIP插件
+编译器:    C:\MSVC2022
+SDK        D:\AI2023SDK
+源码:       D:\AI2023插件开发\AiSmartGroup
+
+SDK 按  D:\AI2023SDK 解压
+编译器 使用 绿色版   
+按路径放好，双击
+set_MSVC2022_GUI.exe
+
+

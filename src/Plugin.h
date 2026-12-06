@@ -1,0 +1,79 @@
+//----------------------------------------------------------------------------
+// Plugin.h -- 插件公共声明
+//----------------------------------------------------------------------------
+#ifndef SG_PLUGIN_H
+#define SG_PLUGIN_H
+
+#if !defined(WIN_ENV)
+#define WIN_ENV 1
+#endif
+#if !defined(MAC_ENV)
+#define MAC_ENV 0
+#endif
+
+#include "IllustratorSDK.h"
+
+#include <windows.h>
+
+#include <string>
+#include <vector>
+
+//------------------------------ 基本信息 -----------------------------------
+#define SG_PLUGIN_NAME        "AI Smart Group"
+#define SG_PLUGIN_VERSION     "1.0.0"
+
+// 子菜单的内部名（唯一即可，不要和别的插件重复）
+#define SG_MENU_GROUP_NAME    "AI Smart Group Group"
+// 子菜单显示名
+#define SG_MENU_GROUP_TITLE   "智能群组"
+
+// 资源 ID（与 res/resource.h 保持一致）
+#define SG_IDD_OPTIONS        101
+
+//------------------------------ 全局对象 -----------------------------------
+extern SPPluginRef       gPluginRef;     // 本插件引用
+extern HINSTANCE         gInstance;      // DLL 模块句柄（对话框要用）
+
+extern AIMenuItemHandle  gMenuSmartGroup;   // 智能群组…（带参数对话框）
+extern AIMenuItemHandle  gMenuRepeat;       // 按上次容差再群组
+extern AIMenuItemHandle  gMenuPreview;      // 预览容差框
+extern AIMenuItemHandle  gMenuAbout;        // 关于
+
+//------------------------------ 参数 ---------------------------------------
+struct SGOptions {
+    double tolerance    = 0.0;    // 容差（单位见 unit），正=外扩，负=内缩
+    int    unit         = 0;      // 0 = 毫米(mm)，1 = 磅(pt)
+    bool   sameLayer    = false;  // 只在同一图层内群组
+    bool   selectResult = true;   // 完成后选中结果
+    bool   showReport   = true;   // 完成后显示统计
+
+    // 换算成 pt —— Illustrator 内部所有坐标都是 pt（1pt = 1/72 英寸）
+    double ToleranceInPoints() const
+    {
+        return (unit == 0) ? tolerance * 72.0 / 25.4 : tolerance;
+    }
+};
+
+extern SGOptions gOptions;
+
+void SGOptionsLoad();   // 从注册表读
+void SGOptionsSave();   // 写回注册表
+
+//------------------------------ 小工具 -------------------------------------
+inline HWND SGMainWindow()
+{
+    HWND h = ::GetActiveWindow();
+    if (!h) h = ::GetForegroundWindow();
+    return h;
+}
+
+// 弹一个提示框（不依赖 AI 的 UI 套件，避免不同 SDK 版本差异）
+void SGSayf(const wchar_t* fmt, ...);
+
+// UTF-8（源码字面量）→ ai::UnicodeString
+inline ai::UnicodeString SGText(const char* utf8)
+{
+    return ai::UnicodeString(utf8);
+}
+
+#endif // SG_PLUGIN_H

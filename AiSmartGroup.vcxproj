@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{8D3B5C1A-2F4E-4A6B-9C7D-1E2F3A4B5C6D}</ProjectGuid>
+    <RootNamespace>AiSmartGroup</RootNamespace>
+    <Keyword>Win32Proj</Keyword>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <!-- 改成你自己机器上的 Illustrator 2023 SDK 路径；也可以用环境变量 AISDK 覆盖 -->
+    <AISDK Condition="'$(AISDK)' == ''">C:\Program Files\Adobe\Adobe Illustrator 2023 SDK</AISDK>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+
+  <PropertyGroup>
+    <OutDir>$(ProjectDir)bin\$(Configuration)\</OutDir>
+    <IntDir>$(ProjectDir)obj\$(Configuration)\</IntDir>
+    <TargetName>AiSmartGroup</TargetName>
+    <TargetExt>.aip</TargetExt>
+    <!-- 部分 SDK 版本没有 AIPluginLib.lib；存在才链接，避免换 SDK 就报 LNK1104 -->
+    <SG_AI_PLUGIN_LIB Condition="Exists('$(AISDK)\lib\Win\x64\AIPluginLib.lib')">AIPluginLib.lib</SG_AI_PLUGIN_LIB>
+    <SG_PIPL_RES Condition="Exists('$(ProjectDir)build\PiPL.res')">$(ProjectDir)build\PiPL.res</SG_PIPL_RES>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>false</SDLCheck>
+      <ConformanceMode>false</ConformanceMode>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalIncludeDirectories>$(AISDK)\source;$(ProjectDir)src;$(ProjectDir)res;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN_ENV=1;MAC_ENV=0;WIN32;_WINDOWS;_USRDLL;_CRT_SECURE_NO_WARNINGS;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- /utf-8：源码里有中文，必须显式指定，否则 MSVC 会按本地代码页解析而乱码 -->
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalLibraryDirectories>$(AISDK)\lib\Win\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>$(SG_PIPL_RES);$(SG_AI_PLUGIN_LIB);%(AdditionalDependencies)</AdditionalDependencies>
+      <OutputFile>$(OutDir)$(ProjectName).aip</OutputFile>
+      <ImportLibrary>$(OutDir)$(ProjectName).lib</ImportLibrary>
+      <IgnoreAllDefaultLibraries>false</IgnoreAllDefaultLibraries>
+    </Link>
+    <ResourceCompile>
+      <PreprocessorDefinitions>_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir)res;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+
+  <ItemDefinitionGroup Condition="'$(Configuration)' == 'Debug'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)' == 'Release'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <ClCompile Include="src\Plugin.cpp" />
+    <ClCompile Include="src\Suites.cpp" />
+    <ClCompile Include="src\SmartGroup.cpp" />
+    <ClCompile Include="src\OptionsDialog.cpp" />
+    <ClCompile Include="src\Algo.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="src\Plugin.h" />
+    <ClInclude Include="src\Suites.h" />
+    <ClInclude Include="src\Commands.h" />
+    <ClInclude Include="src\OptionsDialog.h" />
+    <ClInclude Include="src\Algo.h" />
+    <ClInclude Include="res\resource.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="res\SmartGroup.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="res\PiPL.r" />
+    <None Include="tools\make_pipl.py" />
+    <None Include="build\PiPL.res" />
+    <None Include="script\SmartGroup.jsx" />
+    <None Include="README.md" />
+  </ItemGroup>
+
+  <!-- PiPL 资源不存在时自动用 python 生成（README §3.2 的手工步骤可以省掉） -->
+  <Target Name="SGEnsurePiPL" BeforeTargets="Link">
+    <Message Importance="high" Text="生成 PiPL 资源: build\PiPL.res" Condition="!Exists('$(ProjectDir)build\PiPL.res')" />
+    <Exec Command="python &quot;$(ProjectDir)tools\make_pipl.py&quot; --name &quot;AI Smart Group&quot; --entry PluginMain --out &quot;$(ProjectDir)build\PiPL.res&quot;"
+          Condition="!Exists('$(ProjectDir)build\PiPL.res')" />
+  </Target>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
