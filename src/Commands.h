@@ -15,4 +15,7 @@ ASErr SGCmdPreviewBoxes();
 // 关于
 ASErr SGCmdAbout();
 
+// 诊断：把套件状态、文档/选择情况、日志路径一次性列出来（排查“点了没反应”）
+ASErr SGCmdDiagnostics();
+
 #endif // SG_COMMANDS_H

@@ -9,6 +9,7 @@ rem ===========================================================================
 
 set "SRC=%~dp0bin\Release\AiSmartGroup.aip"
 set "DST=C:\Program Files\Adobe\Adobe Illustrator 2023\Plug-ins"
+set "TARGET=%DST%\AiSmartGroup.aip"
 
 net session >nul 2>&1
 if errorlevel 1 (
@@ -27,22 +28,48 @@ if not exist "%DST%" (
     exit /b 1
 )
 
-copy /y "%SRC%" "%DST%\AiSmartGroup.aip" >nul
+rem --- Illustrator 开着的时候 DLL 被占用，复制必然失败（昨天多半就是卡在这）---
+tasklist /fi "imagename eq Illustrator.exe" 2>nul | findstr /i "Illustrator.exe" >nul
+if not errorlevel 1 (
+    echo.
+    echo [!] Illustrator is running. Close it first, otherwise the file is locked
+    echo     and the copy will silently fail.
+    echo.
+    choice /c YN /m "Close Illustrator now automatically"
+    if errorlevel 2 goto closefirst
+    taskkill /im Illustrator.exe >nul 2>&1
+    ping -n 3 127.0.0.1 >nul
+)
+
+copy /y "%SRC%" "%TARGET%" >nul
 if errorlevel 1 goto fail
+if not exist "%TARGET%" goto fail
 
 echo.
-echo  Installed: %DST%\AiSmartGroup.aip
+echo  Installed: %TARGET%
+for %%F in ("%TARGET%") do echo  Size     : %%~zF bytes
 echo.
-echo  Restart Illustrator and look for:
-echo     Window ^> Utilities ^> AI Smart Group
-echo  ^(if that group name is missing in your language pack, the plugin
-echo   falls back to its own top-level menu group^)
+echo  Restart Illustrator, then the menu is at:
+echo     Window ^> Utilities ^> 智能群组     ^(窗口 ^> 实用程序 ^> 智能群组^)
+echo.
+echo  If nothing shows up there, open the menu item "诊断信息..." (it also
+echo  writes %%TEMP%%\AiSmartGroup.log) and send that log back.
 echo.
 pause
 exit /b 0
 
+:closefirst
+echo  Please close Illustrator and run this again.
+pause
+exit /b 1
+
 :uninstall
-if exist "%DST%\AiSmartGroup.aip" del /q "%DST%\AiSmartGroup.aip"
+if exist "%TARGET%" del /q "%TARGET%"
+if exist "%TARGET%" (
+    echo [X] remove failed - close Illustrator first
+    pause
+    exit /b 1
+)
 echo  Removed AiSmartGroup.aip from Plug-ins
 pause
 exit /b 0
@@ -54,6 +81,8 @@ pause
 exit /b 1
 
 :fail
-echo [X] copy failed
+echo [X] copy failed.
+echo     Most likely Illustrator is still running, or you are not elevated.
+echo     Target: %TARGET%
 pause
 exit /b 1

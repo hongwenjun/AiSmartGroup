@@ -17,15 +17,23 @@ extern "C" {
     extern SPBlocksSuite*    sSPBlocks;     // 内存块：SDK 里的 ai::AutoBuffer 依赖
     extern AIUnicodeStringSuite* sAIUnicodeString;  // 字符串：ai::UnicodeString 的实现依赖
     extern AIArtSuite*       sAIArt;        // 图稿：取外框、建组、改层级
-    extern AIArtSetSuite*    sAIArtSet;     // 图稿集合：取当前选择
+    extern AIArtSetSuite*    sAIArtSet;     // 图稿集合：取当前选择、按图层枚举
     extern AIMenuSuite*      sAIMenu;       // 菜单
     extern AIUndoSuite*      sAIUndo;       // 撤销事务文本
     extern AIDocumentSuite*  sAIDocument;   // 文档：同步/重绘
     extern AIPathSuite*      sAIPath;       // 路径：画预览框
     extern AIPathStyleSuite* sAIPathStyle;  // 路径外观：预览框的描边
+    extern AILayerSuite*     sAILayer;      // 图层：诊断信息用
 }
 
 ASErr SGAcquireSuites(SPBasicSuite* basic);
 void  SGReleaseSuites();
+
+// 核心套件是否齐全（自检/诊断用）：缺了就别干活，否则必崩
+bool  SGCoreSuitesReady();
+
+// 可选套件补拿：有些套件在 kSPInterfaceStartupSelector 阶段还没注册
+// （实测 kAIPathSuite 在启动时拿到 NULL），命令执行时再试一次。
+void  SGEnsureOptionalSuites();
 
 #endif // SG_SUITES_H

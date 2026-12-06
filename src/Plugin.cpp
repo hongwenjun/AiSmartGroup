@@ -11,6 +11,8 @@
 #include "Suites.h"
 #include "Commands.h"
 
+#include <cstring>
+
 #ifndef ASAPI
 #define ASAPI
 #endif
@@ -23,12 +25,17 @@ AIMenuItemHandle gMenuSmartGroup = nullptr;
 AIMenuItemHandle gMenuRepeat     = nullptr;
 AIMenuItemHandle gMenuPreview    = nullptr;
 AIMenuItemHandle gMenuAbout      = nullptr;
+AIMenuItemHandle gMenuDiag       = nullptr;
 
 SGOptions        gOptions;
 
 namespace {
 
+// 菜单最终装到了哪个组里（诊断用）
+const char* gMenuGroupUsed = "(none)";
+
 // 往指定菜单组里塞一个菜单项
+// utf8Text == nullptr 表示分隔线（SDK 要求 itemText 为空）
 ASErr SGAddOneItem(const char* groupName, const char* utf8Text,
                    AIMenuItemOption options, AIMenuItemHandle* out)
 {
@@ -36,8 +43,14 @@ ASErr SGAddOneItem(const char* groupName, const char* utf8Text,
 
     AIPlatformAddMenuItemDataUS data;
     data.groupName = groupName;
-    data.itemText  = SGText(utf8Text);
-    return sAIMenu->AddMenuItem(gPluginRef, nullptr, &data, options, out);
+    if (utf8Text) data.itemText = SGText(utf8Text);
+
+    ASErr err = sAIMenu->AddMenuItem(gPluginRef, nullptr, &data, options, out);
+    if (err != kNoErr) {
+        SGLog("AddMenuItem(group=\"%s\", text=\"%s\") -> err %d",
+              groupName, utf8Text ? utf8Text : "(separator)", (int)err);
+    }
+    return err;
 }
 
 ASErr SGAddMenuItems(const char* groupName)
@@ -49,29 +62,21 @@ ASErr SGAddMenuItems(const char* groupName)
     if (err != kNoErr) return err;
 
     AIMenuItemHandle sep = nullptr;
-    SGAddOneItem(groupName, "", kMenuItemIsSeparator, &sep);
+    SGAddOneItem(groupName, nullptr, kMenuItemIsSeparator, &sep);   // 分隔线失败不影响后续
 
     err = SGAddOneItem(groupName, "预览容差框…", kMenuItemNoOptions, &gMenuPreview);
+    if (err != kNoErr) return err;
+
+    err = SGAddOneItem(groupName, "诊断信息…", kMenuItemNoOptions, &gMenuDiag);
     if (err != kNoErr) return err;
 
     err = SGAddOneItem(groupName, "关于 智能群组", kMenuItemNoOptions, &gMenuAbout);
     return err;
 }
 
-// 安装 “智能群组” 子菜单
-ASErr SGAddMenus()
+// 尝试把 “智能群组” 子菜单挂到 parentGroup 下；成功返回 kNoErr
+ASErr SGAttachSubMenu(const char* parentGroup)
 {
-    if (!sAIMenu) return kNoErr;
-
-    // 目标位置：窗口 > 实用程序（Window > Utilities）
-    // 如果你的 AI 版本语言包里组名不同，改这里的常量即可，
-    // 也可以换成 kAboutMenuGroup（帮助 > 关于插件）等已知组名。
-#ifdef kOtherPalettesMenuGroup
-    const char* parentGroup = kOtherPalettesMenuGroup;
-#else
-    const char* parentGroup = "Window Utilities";
-#endif
-
     AIPlatformAddMenuItemDataUS data;
     data.groupName = parentGroup;
     data.itemText  = SGText(SG_MENU_GROUP_TITLE);
@@ -79,51 +84,103 @@ ASErr SGAddMenus()
     AIMenuItemHandle root = nullptr;
     ASErr err = sAIMenu->AddMenuItem(gPluginRef, nullptr, &data,
                                     kMenuItemNoOptions, &root);
-    if (err != kNoErr) {
-        // 找不到父组名时，退化为自建顶层菜单组，保证功能可用
-        data.groupName = SG_MENU_GROUP_NAME;
-        err = sAIMenu->AddMenuItem(gPluginRef, nullptr, &data,
-                                   kMenuItemNoOptions, &root);
-        if (err != kNoErr) return err;
-        return SGAddMenuItems(SG_MENU_GROUP_NAME);
+    if (err != kNoErr || !root) {
+        SGLog("attach: AddMenuItem into \"%s\" failed (err %d)", parentGroup, (int)err);
+        return (err != kNoErr) ? err : kNoErr;
     }
 
     AIMenuGroup group = nullptr;
     err = sAIMenu->AddMenuGroupAsSubMenu(SG_MENU_GROUP_NAME, kMenuGroupNoOptions,
                                          root, &group);
-    if (err != kNoErr) return err;
+    if (err != kNoErr) {
+        SGLog("attach: AddMenuGroupAsSubMenu failed (err %d)", (int)err);
+        return err;
+    }
 
-    return SGAddMenuItems(SG_MENU_GROUP_NAME);
+    err = SGAddMenuItems(SG_MENU_GROUP_NAME);
+    if (err != kNoErr) {
+        SGLog("attach: adding sub items failed (err %d)", (int)err);
+        return err;
+    }
+
+    gMenuGroupUsed = parentGroup;
+    SGLog("menu installed under group \"%s\"", parentGroup);
+    return kNoErr;
+}
+
+// 安装 “智能群组” 子菜单
+ASErr SGAddMenus()
+{
+    if (!sAIMenu) {
+        SGLog("menu suite is null, skip menu install");
+        return kNoErr;
+    }
+
+    // 目标位置：窗口 > 实用程序（Window > Utilities）
+    //
+    // 坑（v1.0 的实际 bug）：不能用 kOtherPalettesMenuGroup，
+    // 它 == kToolPalettesMenuGroup == "Tool Palettes"，那个组不在菜单栏里，
+    // 菜单项加进去用户根本看不见，表现就是“插件好像没反应”。
+    // 所以这里按优先级依次尝试真正出现在菜单栏里的组。
+    const char* candidates[] = {
+        kWindowUtilsMenuGroup,     // 窗口 > 实用程序  （推荐，和官方示例一致）
+        kHelpMenuGroup,            // 帮助菜单
+        kAboutMenuGroup            // 帮助 > 关于插件
+    };
+
+    for (const char* parent : candidates) {
+        if (SGAttachSubMenu(parent) == kNoErr) return kNoErr;
+    }
+
+    SGLog("!! menu install FAILED on every candidate group");
+    return kNoErr;   // 菜单装不上不让整个插件失效，但日志里会留下记录
 }
 
 //------------------------------ 启动 / 关闭 ---------------------------------
 ASErr SGStartup(SPInterfaceMessage* message)
 {
-    if (!message) return kNoErr;
-
-    gPluginRef = message->d.self;
-
-    ASErr err = SGAcquireSuites(message->d.basic);
-    if (err != kNoErr) return err;
-
-    SGOptionsLoad();
-
-    err = SGAddMenus();
-    if (err != kNoErr) {
-        // 菜单装不上不值得让整个插件失效，退一步继续跑
-        SGReleaseSuites();
+    if (!message) {
+        SGLog("startup: message is null");
         return kNoErr;
     }
 
+    gPluginRef = message->d.self;
+    SGLog("==== startup: %s %s ====", SG_PLUGIN_NAME, SG_PLUGIN_VERSION);
+
+    if (!message->d.basic) {
+        SGLog("startup: message->d.basic is null -> cannot acquire suites");
+        return kNoErr;
+    }
+
+    ASErr err = SGAcquireSuites(message->d.basic);
+    if (err != kNoErr) {
+        SGLog("startup: SGAcquireSuites failed (err %d)", (int)err);
+        return err;
+    }
+
+    SGLog("suites: art=%p artSet=%p menu=%p undo=%p doc=%p path=%p pathStyle=%p layer=%p",
+          (void*)sAIArt, (void*)sAIArtSet, (void*)sAIMenu, (void*)sAIUndo,
+          (void*)sAIDocument, (void*)sAIPath, (void*)sAIPathStyle, (void*)sAILayer);
+
+    SGOptionsLoad();
+    SGLog("options: tol=%.3f unit=%d sameLayer=%d select=%d report=%d",
+          gOptions.tolerance, gOptions.unit, (int)gOptions.sameLayer,
+          (int)gOptions.selectResult, (int)gOptions.showReport);
+
+    // 菜单装不上也继续跑（日志里能看到），但不要再释放套件 ——
+    // v1.0 在这里释放了套件，菜单若是失败，后续命令就全成了空指针空转。
+    SGAddMenus();
     return kNoErr;
 }
 
 void SGShutdown()
 {
+    SGLog("==== shutdown ====");
     gMenuSmartGroup = nullptr;
     gMenuRepeat     = nullptr;
     gMenuPreview    = nullptr;
     gMenuAbout      = nullptr;
+    gMenuDiag       = nullptr;
     gPluginRef      = nullptr;
     SGReleaseSuites();
 }
@@ -134,12 +191,17 @@ ASErr SGHandleMenu(AIMenuMessage* message)
     if (!message) return kNoErr;
 
     const AIMenuItemHandle item = message->menuItem;
+    SGLog("menu click: item=%p (smart=%p repeat=%p preview=%p diag=%p about=%p)",
+          (void*)item, (void*)gMenuSmartGroup, (void*)gMenuRepeat,
+          (void*)gMenuPreview, (void*)gMenuDiag, (void*)gMenuAbout);
 
     if (item && item == gMenuSmartGroup) return SGCmdSmartGroup(true);
     if (item && item == gMenuRepeat)     return SGCmdSmartGroup(false);
     if (item && item == gMenuPreview)    return SGCmdPreviewBoxes();
+    if (item && item == gMenuDiag)       return SGCmdDiagnostics();
     if (item && item == gMenuAbout)      return SGCmdAbout();
 
+    SGLog("menu click: unknown item, ignore");
     return kNoErr;   // 不是自己的菜单项
 }
 
@@ -172,7 +234,9 @@ extern "C" ASErr ASAPI PluginMain(char* caller,
                 return SGHandleMenu(reinterpret_cast<AIMenuMessage*>(message));
         }
     } catch (...) {
-        // Illustrator 不希望插件把异常抛回宿主
+        // Illustrator 不希望插件把异常抛回宿主。
+        // 但静默吞掉异常会变成“点了没反应”，所以至少留一行日志。
+        SGLog("!! exception escaped PluginMain (caller=%s selector=%s)", caller, selector);
     }
 
     return kNoErr;

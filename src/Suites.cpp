@@ -14,6 +14,7 @@ extern "C" {
     AIDocumentSuite*  sAIDocument  = nullptr;
     AIPathSuite*      sAIPath      = nullptr;
     AIPathStyleSuite* sAIPathStyle = nullptr;
+    AILayerSuite*     sAILayer     = nullptr;
 }
 
 #define SG_ACQUIRE(name, ver, ptr)                                          \
@@ -45,12 +46,36 @@ ASErr SGAcquireSuites(SPBasicSuite* basic)
     SG_ACQUIRE(kAIArtSetSuite,    kAIArtSetSuiteVersion,    sAIArtSet);
     SG_ACQUIRE(kAIMenuSuite,      kAIMenuSuiteVersion,      sAIMenu);
 
-    SG_ACQUIRE_SOFT(kAIUndoSuite,     kAIUndoSuiteVersion,     sAIUndo);
-    SG_ACQUIRE_SOFT(kAIDocumentSuite, kAIDocumentSuiteVersion, sAIDocument);
-    SG_ACQUIRE_SOFT(kAIPathSuite,     kAIPathSuiteVersion,     sAIPath);
+    SG_ACQUIRE_SOFT(kAIUndoSuite,      kAIUndoSuiteVersion,      sAIUndo);
+    SG_ACQUIRE_SOFT(kAIDocumentSuite,  kAIDocumentSuiteVersion,  sAIDocument);
+    SG_ACQUIRE_SOFT(kAIPathSuite,      kAIPathSuiteVersion,      sAIPath);
     SG_ACQUIRE_SOFT(kAIPathStyleSuite, kAIPathStyleSuiteVersion, sAIPathStyle);
+    SG_ACQUIRE_SOFT(kAILayerSuite,     kAILayerSuiteVersion,     sAILayer);
 
     return kNoErr;
+}
+
+bool SGCoreSuitesReady()
+{
+    return sSPBasic && sSPBlocks && sAIUnicodeString &&
+           sAIArt && sAIArtSet && sAIMenu;
+}
+
+// 启动阶段有些套件还没注册（实测 AIPath 就是 NULL），命令里再补拿一次。
+void SGEnsureOptionalSuites()
+{
+    if (!sSPBasic) return;
+
+    if (!sAIUndo)
+        SG_ACQUIRE_SOFT(kAIUndoSuite, kAIUndoSuiteVersion, sAIUndo);
+    if (!sAIDocument)
+        SG_ACQUIRE_SOFT(kAIDocumentSuite, kAIDocumentSuiteVersion, sAIDocument);
+    if (!sAIPath)
+        SG_ACQUIRE_SOFT(kAIPathSuite, kAIPathSuiteVersion, sAIPath);
+    if (!sAIPathStyle)
+        SG_ACQUIRE_SOFT(kAIPathStyleSuite, kAIPathStyleSuiteVersion, sAIPathStyle);
+    if (!sAILayer)
+        SG_ACQUIRE_SOFT(kAILayerSuite, kAILayerSuiteVersion, sAILayer);
 }
 
 #define SG_RELEASE(name, ver, ptr)     \
@@ -63,6 +88,7 @@ ASErr SGAcquireSuites(SPBasicSuite* basic)
 
 void SGReleaseSuites()
 {
+    SG_RELEASE(kAILayerSuite,     kAILayerSuiteVersion,     sAILayer);
     SG_RELEASE(kAIPathStyleSuite, kAIPathStyleSuiteVersion, sAIPathStyle);
     SG_RELEASE(kAIPathSuite,      kAIPathSuiteVersion,      sAIPath);
     SG_RELEASE(kAIDocumentSuite,  kAIDocumentSuiteVersion,  sAIDocument);
