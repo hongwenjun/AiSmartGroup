@@ -27,8 +27,9 @@ AIMenuItemHandle gMenuRepeat     = nullptr;
 AIMenuItemHandle gMenuPanel      = nullptr;
 AIMenuItemHandle gMenuAbout      = nullptr;
 
-// 通知器（主题变化重绘面板、退出时销毁面板）
+// 通知器（主题变化重绘面板、AI 启动完成后还原面板、退出时销毁面板）
 AINotifierHandle gNotifyBrightness = nullptr;
+AINotifierHandle gNotifyAppStarted = nullptr;
 AINotifierHandle gNotifyShutdown   = nullptr;
 
 SGOptions        gOptions;
@@ -139,9 +140,12 @@ ASErr SGAddMenus()
 }
 
 //------------------------------ 通知器 --------------------------------------
-// 面板要跟两件事同步：
+// 面板要跟三件事同步：
 //   1) AI 切深浅色（kAIUIBrightnessChangedNotifier）→ 重画面板
-//   2) AI 退出（kAIApplicationShutdownNotifier）→ 销毁面板
+//   2) AI 启动完成（kAIApplicationStartedNotifier）→ 按上次的样子打开面板
+//      （SDK 文档说这个通知就是给“恢复插件窗口位置和可见性”用的；
+//        在 startup 阶段建面板太早，AI 的 UI 还没准备好）
+//   3) AI 退出（kAIApplicationShutdownNotifier）→ 存状态 + 销毁面板
 void SGRegisterNotifiers()
 {
     SGEnsureOptionalSuites();
@@ -155,6 +159,10 @@ void SGRegisterNotifiers()
     ASErr e1 = sAINotifier->AddNotifier(gPluginRef, "LanYaSmartGroup.Brightness",
                                         kAIUIBrightnessChangedNotifier, &gNotifyBrightness);
     if (e1 != kNoErr) SGLog("notifier: brightness add failed (err %d)", (int)e1);
+
+    ASErr e3 = sAINotifier->AddNotifier(gPluginRef, "LanYaSmartGroup.AppStarted",
+                                        kAIApplicationStartedNotifier, &gNotifyAppStarted);
+    if (e3 != kNoErr) SGLog("notifier: app-started add failed (err %d)", (int)e3);
 
     ASErr e2 = sAINotifier->AddNotifier(gPluginRef, "LanYaSmartGroup.Shutdown",
                                         kAIApplicationShutdownNotifier, &gNotifyShutdown);
@@ -171,8 +179,14 @@ ASErr SGHandleNotify(AINotifierMessage* message)
         return kNoErr;
     }
 
+    if (std::strcmp(message->type, kAIApplicationStartedNotifier) == 0) {
+        SGLog("notifier: application started -> restore panel");
+        SGPanelOnAppStarted();
+        return kNoErr;
+    }
+
     if (std::strcmp(message->type, kAIApplicationShutdownNotifier) == 0) {
-        SGLog("notifier: application shutdown -> destroy panel");
+        SGLog("notifier: application shutdown -> save state + destroy panel");
         SGPanelDestroy();
         return kNoErr;
     }
@@ -211,10 +225,18 @@ ASErr SGStartup(SPInterfaceMessage* message)
           gOptions.tolerance, gOptions.unit, (int)gOptions.sameLayer,
           (int)gOptions.selectResult, (int)gOptions.showReport);
 
+    // 面板上次的开关/位置（真正建面板要等 kAIApplicationStartedNotifier）
+    SGPanelLoadPrefs();
+
     // 菜单装不上也继续跑（日志里能看到），但不要再释放套件 ——
     // v1.0 在这里释放了套件，菜单若是失败，后续命令就全成了空指针空转。
     SGAddMenus();
     SGRegisterNotifiers();
+
+    // 先把面板对象登记进 AI（这一步不显示、不建内容区）：
+    // 面板必须在 AI 恢复工作区之前就存在，AI 才有可能把它放回上次的面板组。
+    // 真正的“打开 + 还原尺寸/位置”在 kAIApplicationStartedNotifier 里做。
+    SGPanelCreateFrame();
     return kNoErr;
 }
 

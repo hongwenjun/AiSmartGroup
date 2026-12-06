@@ -1,3 +1,5 @@
+### [感谢您捐赠 蘭雅CorelVBA工具 蘭雅CPG插件 兰雅AIP插件 开源软件](https://github.com/hongwenjun/corelvba/blob/main/donate.md)
+
 # 兰雅智能群组 · Illustrator 智能群组插件（AIP）
 
 > 作者：**兰雅** · <https://lyvba.com>
@@ -708,3 +710,82 @@ test\panel_preview.exe
   ```
 
   有这几行就说明选择真的读到了；状态区也会显示「N 个对象 → X 组 …」。
+
+---
+
+## 15. v1.2.1 改了什么（重启 AI 后，面板不再自己出现）
+
+### 15.1 现象
+
+关掉 Illustrator 再打开，**群组面板不见了**；在 Window 菜单里点「群组面板」才出来，
+而且总是回到默认位置，上次拖到哪儿、拉多大、有没有和「图层」并成一排，全忘了。
+
+### 15.2 原因：以前面板只在"点菜单的那一刻"才被创建
+
+`AIPanelSuite::Create()` 以前写在 `SGPanelCreate()` 里，而 `SGPanelCreate()` 只有菜单被点时才跑。
+也就是说 **AI 启动的整个过程中，这个面板根本不存在**：
+
+- AI 读工作区 / 面板布局时找不到它 → 没有"上次的位置"可恢复；
+- 插件自己也没有任何"上次是开着的"记录 → 谁都不会去把它打开。
+
+另外 SDK 这边确实只给了"运行时"的接口，没有持久化：
+`AIPanelSuite` 里没有 `IsPanelVisible` 的存档项，也没有**停靠组（dock group）的读写接口**；
+`Move()` 的文档明确写着 *"Has no effect if the panel is docked."* ——
+连"面板现在是不是停靠状态"都问不出来。
+
+### 15.3 做法：把"建面板"和"开面板"拆成两步
+
+| 时机 | 做什么 | 为什么 |
+|---|---|---|
+| `kSPInterfaceStartupSelector`（插件启动） | `SGPanelCreateFrame()`：只向 AI 登记面板对象，**不显示、不建内容区** | 面板必须在 AI 恢复工作区**之前**就存在，才有机会被放回原来的面板组。SDK 样例 `EmptyPanel` 也是在 `StartupPlugin()` 里建面板的 |
+| `kAIApplicationStartedNotifier`（AI 启动完成，只发一次） | 按存档决定 `Show(true/false)`，并还原尺寸 / 位置 / 折叠 | SDK 文档对这条通知的原话就是：*"an opportunity to perform additional setup operations such as **restoring plug-in window positions and visibility**"* |
+| `kAIApplicationShutdownNotifier` / 关闭按钮 / 菜单开关 | `SGPanelSavePrefs()` 落盘 | 存的是"这次的样子"，下次照抄 |
+
+存档位置（和参数同一个键）：`HKCU\Software\AI Smart Group`
+
+| 值 | 类型 | 含义 |
+|---|---|---|
+| `PanelAutoOpen` | DWORD | 启动时自动打开（默认 1） |
+| `PanelWasClosed` | DWORD | 上次是用户主动关掉/隐藏的（这时不自动弹） |
+| `PanelRect` | BINARY(`RECT`) | 上次的屏幕矩形（含外框） |
+| `PanelInnerW/H` | DWORD | 内容区尺寸，恢复时喂给 `SetSize` |
+| `PanelMinimized` | DWORD | 上次是折叠状态 |
+
+细节：
+
+- **主动关 ≠ 崩溃**：点面板的 × 或者菜单里关掉，会记 `PanelWasClosed=1`，下次启动就**只登记不弹出**，
+  菜单里点一下照样立刻出来（面板对象一直活着，`Show` 一下就显示，不用重建）。
+- **换显示器不飞走**：`SGRectOnScreen()` 检查存档矩形还在不在当前工作区内，不在就丢弃、用默认位置。
+- **已经被 AI 停靠时不硬拽**：恢复时先 `SetSize` 再 `Move`。`Move` 对停靠中的面板是空操作，
+  所以 AI 若把面板放回了原来的组，这一步不会把它从组里拽出来变成浮动窗口。
+- **启动阶段套件没就绪的兜底**：`SGPanelCreateFrame()` 失败（`sAIPanel` 为 NULL 等）只写日志，
+  `kAIApplicationStartedNotifier` 里会再建一次；弹出菜单套件若那时才可用，也会补挂上去。
+- 面板右上角弹出菜单新增一项 **「启动时自动打开面板」**，带勾选状态，可以整体关掉这个行为。
+
+### 15.4 关于"和其他面板并成一排 / 组合"
+
+- **能做的**：面板可以像原生面板一样被拖进任何面板组（比如和「图层」「外观」并排成标签页），
+  拖进去后 AI 面板框架自己会在**这一次运行**里保持这个分组；重启后我们保证面板**一定会被重新登记 + 打开**，
+  位置/尺寸按存档还原。
+- **做不到的**：SDK 没有提供停靠组（dock group）的读写接口，插件无法用代码把面板塞进某个内置面板组，
+  也无法在重启后强行复原标签页归属。这一层完全由 Illustrator 自己的面板管理器决定，
+  我们只能保证"面板提前存在"，让它有机会被恢复。
+- 如果重启后发现分组没保持，把它拖进目标面板组一次即可 —— 位置和开关这一层我们是有存档的。
+
+### 15.5 这一版怎么验证的
+
+- `build_cl.bat` 真 SDK 编译，**零警告**；产物 `bin\Release\AiSmartGroup.aip`（v1.2.1，129,024 字节，x64，导出 `PluginMain`，PiPL OK）；
+- 版本资源：`FileVersion 1.2.1.0`、`CompanyName 兰雅 lyvba.com`；
+- **需要你确认**（本机对 `Program Files\...\Plug-ins` 没有写权限）：双击 `install_aip.bat` 提权安装 →
+  重启 Illustrator，日志 `%TEMP%\AiSmartGroup.log` 里应该依次出现：
+
+```
+panel prefs: autoOpen=1 wasClosed=0 rect=...,... inner=268x280 min=0
+panel: frame created ahead of startup (flyout=yes)
+notifier: application started -> restore panel
+app started: autoOpen=1 wasClosed=0 -> create(show=1)
+app started: Move to X,Y -> err 0 (docked, ignored)     ← 逗号后这段只在 Move 失败/停靠时出现
+```
+
+  然后点面板的 × 关掉、退出 AI、再打开：面板应当**自动回来**在原来的位置；
+  再试一次"关掉面板 → 退出 → 重开"，这次不会自动弹（因为上次是主动关的），菜单点一下立刻出来。

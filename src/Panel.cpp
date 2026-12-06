@@ -29,6 +29,126 @@ HWND                 gContent     = nullptr;
 bool                 gPanelShown  = false;
 std::wstring         gStatusText;
 
+//------------------------------ 面板状态（下次启动要还原什么） ---------------
+//
+// AIPanelSuite 只管“这一次运行”：
+//   · 没有“记住上次是否显示”的接口；
+//   · 没有停靠组的读写接口（文档里 Move 对停靠中的面板是空操作）。
+// 所以开关、尺寸、位置只能自己存注册表（Software\AI Smart Group），
+// 下次 AI 启动完成时（kAIApplicationStartedNotifier）再照着建一遍。
+// SDK 文档对那个通知的原话就是：适合恢复插件窗口的位置和可见性。
+struct SGPanelPrefs {
+    bool autoOpen  = true;    // 启动时自动打开面板（弹出菜单里可关）
+    bool wasClosed = false;   // 上次是用户主动关掉的（主动关就别自动弹）
+    bool hasRect   = false;   // 下面这个 rect 有效
+    RECT rect      = { 0, 0, 0, 0 };   // 屏幕坐标（含面板外框）
+    int  innerW    = 0;       // 内容区尺寸，恢复时喂给 SetSize
+    int  innerH    = 0;
+    bool minimized = false;
+};
+
+SGPanelPrefs gPanelPrefs;
+bool         gDestroying = false;   // Destroy 期间不响应回调，免得把状态写反
+
+const wchar_t* kPanelRegKey = L"Software\\AI Smart Group";
+
+bool SGRegReadDword(const wchar_t* name, DWORD& out)
+{
+    HKEY key = nullptr;
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER, kPanelRegKey, 0, KEY_QUERY_VALUE, &key)
+        != ERROR_SUCCESS)
+        return false;
+
+    DWORD cb = sizeof(out), type = 0;
+    const bool ok = (::RegQueryValueExW(key, name, nullptr, &type,
+                                        reinterpret_cast<LPBYTE>(&out), &cb) == ERROR_SUCCESS)
+                    && type == REG_DWORD && cb == sizeof(out);
+    ::RegCloseKey(key);
+    return ok;
+}
+
+void SGRegWriteDword(const wchar_t* name, DWORD v)
+{
+    HKEY key = nullptr;
+    if (::RegCreateKeyExW(HKEY_CURRENT_USER, kPanelRegKey, 0, nullptr, 0,
+                          KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return;
+    ::RegSetValueExW(key, name, 0, REG_DWORD,
+                     reinterpret_cast<const BYTE*>(&v), sizeof(v));
+    ::RegCloseKey(key);
+}
+
+bool SGRegReadRect(const wchar_t* name, RECT& out)
+{
+    HKEY key = nullptr;
+    if (::RegOpenKeyExW(HKEY_CURRENT_USER, kPanelRegKey, 0, KEY_QUERY_VALUE, &key)
+        != ERROR_SUCCESS)
+        return false;
+
+    DWORD cb = sizeof(RECT), type = 0;
+    const bool ok = (::RegQueryValueExW(key, name, nullptr, &type,
+                                        reinterpret_cast<LPBYTE>(&out), &cb) == ERROR_SUCCESS)
+                    && type == REG_BINARY && cb == sizeof(RECT);
+    ::RegCloseKey(key);
+    return ok;
+}
+
+void SGRegWriteRect(const wchar_t* name, const RECT& r)
+{
+    HKEY key = nullptr;
+    if (::RegCreateKeyExW(HKEY_CURRENT_USER, kPanelRegKey, 0, nullptr, 0,
+                          KEY_SET_VALUE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return;
+    ::RegSetValueExW(key, name, 0, REG_BINARY,
+                     reinterpret_cast<const BYTE*>(&r), sizeof(r));
+    ::RegCloseKey(key);
+}
+
+int SGRealToInt(AIReal v)
+{
+    return static_cast<int>(v >= 0.0 ? v + 0.5 : v - 0.5);
+}
+
+// 面板当前的真实位置/尺寸/折叠状态 → gPanelPrefs（只动内存）
+void SGCaptureGeometry()
+{
+    if (!gPanel || !sAIPanel) return;
+
+    AIRealRect r;
+    if (sAIPanel->GetPosition(gPanel, r) == kNoErr) {
+        gPanelPrefs.rect.left   = SGRealToInt(r.left);
+        gPanelPrefs.rect.top    = SGRealToInt(r.top);
+        gPanelPrefs.rect.right  = SGRealToInt(r.right);
+        gPanelPrefs.rect.bottom = SGRealToInt(r.bottom);
+        gPanelPrefs.hasRect = (gPanelPrefs.rect.right - gPanelPrefs.rect.left > 40
+                               && gPanelPrefs.rect.bottom - gPanelPrefs.rect.top > 40);
+    }
+
+    AISize sz;
+    if (sAIPanel->GetSize(gPanel, sz) == kNoErr && sz.width >= 80 && sz.height >= 60) {
+        gPanelPrefs.innerW = SGRealToInt(sz.width);
+        gPanelPrefs.innerH = SGRealToInt(sz.height);
+    }
+
+    AIBoolean mini = false;
+    if (sAIPanel->IsMinimized(gPanel, mini) == kNoErr) gPanelPrefs.minimized = (mini != 0);
+}
+
+// 位置是否还落在当前屏幕里（换了显示器/改了分辨率时别飞到看不见的地方）
+bool SGRectOnScreen(const RECT& r)
+{
+    RECT work;
+    ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+
+    const int w = r.right - r.left;
+    const int h = r.bottom - r.top;
+    // 至少要有一块能点的区域露在屏幕里
+    return (r.left + w / 2) > work.left - w
+        && (r.left + w / 2) < work.right + w
+        && (r.top + h / 3)   > work.top  - h
+        && (r.top + h / 3)   < work.bottom + h;
+}
+
 //------------------------------ 主题 ----------------------------------------
 
 COLORREF SGMixColor(COLORREF a, COLORREF b, double t)
@@ -225,18 +345,30 @@ void AIAPI SGOnPanelSizeChanged(AIPanelRef /*panel*/)
     RECT rc;
     ::GetClientRect(reinterpret_cast<HWND>(win), &rc);
     ::MoveWindow(gContent, 0, 0, rc.right, rc.bottom, TRUE);
+
+    // 拉大拉小时顺手记一下尺寸（只更新内存，退出/关闭时才落盘）
+    if (!gDestroying) SGCaptureGeometry();
 }
 
 void AIAPI SGOnPanelVisibilityChanged(AIPanelRef /*panel*/, AIBoolean isVisible)
 {
+    if (gDestroying) return;
     gPanelShown = (isVisible != 0);
+    SGLog("panel: visibility -> %d", gPanelShown ? 1 : 0);
 }
 
 void AIAPI SGOnPanelClosed(AIPanelRef panel)
 {
     // 用户点了面板上的关闭按钮：只是隐藏，不销毁（下次点菜单能秒开）
+    if (gDestroying) return;
+
+    gPanelPrefs.wasClosed = true;      // 这是“主动关”，下次启动别再弹出来
+    if (gPanel) SGCaptureGeometry();
+    SGPanelSavePrefs();                // 记住关闭 + 当前位置
+
     if (sAIPanel && panel) sAIPanel->Show(panel, false);
     gPanelShown = false;
+    SGLog("panel: closed by user -> remembered as hidden");
 }
 
 void AIAPI SGOnPanelFlyout(AIPanelRef /*panel*/, ai::uint32 itemID)
@@ -252,6 +384,18 @@ void AIAPI SGOnPanelFlyout(AIPanelRef /*panel*/, ai::uint32 itemID)
     case 102: {                     // 打开日志
         const std::wstring path = SGLogPathW();
         ::ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        break;
+    }
+
+    case 108: {                     // 启动时自动打开面板（勾选开关）
+        gPanelPrefs.autoOpen = !gPanelPrefs.autoOpen;
+        SGPanelSavePrefs();
+        if (gFlyout && sAIPanelFlyoutMenu) {
+            sAIPanelFlyoutMenu->SetItemMark(gFlyout, 108,
+                gPanelPrefs.autoOpen ? kAIPanelFlyoutMenuItemMark_CHECK
+                                     : kAIPanelFlyoutMenuItemMark_NONE);
+        }
+        SGLog("panel: autoOpen -> %d", gPanelPrefs.autoOpen ? 1 : 0);
         break;
     }
 
@@ -324,11 +468,18 @@ bool SGEnsureFlyout()
 
     sAIPanelFlyoutMenu->AppendItem(gFlyout, 101, SGText("参数设置…"));
     sAIPanelFlyoutMenu->AppendSeparator(gFlyout, 105);
-    sAIPanelFlyoutMenu->AppendItem(gFlyout, 102, SGText("打开日志文件"));
+    sAIPanelFlyoutMenu->AppendItem(gFlyout, 108, SGText("启动时自动打开面板"));
     sAIPanelFlyoutMenu->AppendSeparator(gFlyout, 106);
-    sAIPanelFlyoutMenu->AppendItem(gFlyout, 103, SGText("恢复默认参数"));
+    sAIPanelFlyoutMenu->AppendItem(gFlyout, 102, SGText("打开日志文件"));
     sAIPanelFlyoutMenu->AppendSeparator(gFlyout, 107);
+    sAIPanelFlyoutMenu->AppendItem(gFlyout, 103, SGText("恢复默认参数"));
+    sAIPanelFlyoutMenu->AppendSeparator(gFlyout, 109);
     sAIPanelFlyoutMenu->AppendItem(gFlyout, 104, SGText("关于 兰雅智能群组"));
+
+    // 勾选框状态跟着当前设置在初始化时同步一次
+    sAIPanelFlyoutMenu->SetItemMark(gFlyout, 108,
+        gPanelPrefs.autoOpen ? kAIPanelFlyoutMenuItemMark_CHECK
+                             : kAIPanelFlyoutMenuItemMark_NONE);
     return true;
 }
 
@@ -342,24 +493,113 @@ bool SGPanelExists()
     return gPanel != nullptr;
 }
 
-bool SGPanelCreate()
+//----------------------------------------------------------------------------
+// 面板状态：读 / 写 / 启动时还原
+//----------------------------------------------------------------------------
+void SGPanelLoadPrefs()
+{
+    DWORD v = 0;
+    if (SGRegReadDword(L"PanelAutoOpen",  v)) gPanelPrefs.autoOpen  = (v != 0);
+    if (SGRegReadDword(L"PanelWasClosed", v)) gPanelPrefs.wasClosed = (v != 0);
+    if (SGRegReadDword(L"PanelMinimized", v)) gPanelPrefs.minimized = (v != 0);
+
+    if (SGRegReadDword(L"PanelInnerW", v) && v >= 80)  gPanelPrefs.innerW = static_cast<int>(v);
+    if (SGRegReadDword(L"PanelInnerH", v) && v >= 60)  gPanelPrefs.innerH = static_cast<int>(v);
+
+    gPanelPrefs.hasRect = SGRegReadRect(L"PanelRect", gPanelPrefs.rect);
+    if (gPanelPrefs.hasRect && !SGRectOnScreen(gPanelPrefs.rect)) {
+        SGLog("panel prefs: saved rect is off screen -> ignore");
+        gPanelPrefs.hasRect = false;
+    }
+
+    SGLog("panel prefs: autoOpen=%d wasClosed=%d rect=%ld,%ld,%ld,%ld inner=%dx%d min=%d",
+          gPanelPrefs.autoOpen ? 1 : 0, gPanelPrefs.wasClosed ? 1 : 0,
+          gPanelPrefs.rect.left, gPanelPrefs.rect.top,
+          gPanelPrefs.rect.right, gPanelPrefs.rect.bottom,
+          gPanelPrefs.innerW, gPanelPrefs.innerH, gPanelPrefs.minimized ? 1 : 0);
+}
+
+void SGPanelSavePrefs()
+{
+    if (gPanel) SGCaptureGeometry();
+
+    SGRegWriteDword(L"PanelAutoOpen",  gPanelPrefs.autoOpen  ? 1u : 0u);
+    SGRegWriteDword(L"PanelWasClosed", gPanelPrefs.wasClosed ? 1u : 0u);
+    SGRegWriteDword(L"PanelMinimized", gPanelPrefs.minimized ? 1u : 0u);
+    if (gPanelPrefs.innerW > 0) SGRegWriteDword(L"PanelInnerW", static_cast<DWORD>(gPanelPrefs.innerW));
+    if (gPanelPrefs.innerH > 0) SGRegWriteDword(L"PanelInnerH", static_cast<DWORD>(gPanelPrefs.innerH));
+    if (gPanelPrefs.hasRect)    SGRegWriteRect(L"PanelRect", gPanelPrefs.rect);
+}
+
+// AI 启动完成（kAIApplicationStartedNotifier）时调用：
+// 按上次的样子把面板建出来，位置/大小/折叠状态一并还原。
+void SGPanelOnAppStarted()
+{
+    if (!sAIPanel || !gPluginRef) {
+        SGLog("app started: panel suite/pluginRef missing, skip auto open");
+        return;
+    }
+
+    const bool wantShow = gPanelPrefs.autoOpen && !gPanelPrefs.wasClosed;
+    SGLog("app started: autoOpen=%d wasClosed=%d -> create(show=%d)",
+          gPanelPrefs.autoOpen ? 1 : 0, gPanelPrefs.wasClosed ? 1 : 0,
+          wantShow ? 1 : 0);
+
+    // 已经不在了才建；菜单里提前点过就只做显示/还原
+    const bool created = SGPanelCreate(wantShow);
+    if (!created) {
+        SGLog("app started: panel create failed");
+        return;
+    }
+
+    // 启动阶段弹出菜单套件如果还没好，这里补一个
+    if (!gFlyout && SGEnsureFlyout() && gPanel && sAIPanel) {
+        sAIPanel->SetFlyoutMenu(gPanel, gFlyout);
+        SGLog("app started: flyout menu attached");
+    }
+
+    if (!wantShow) return;
+
+    // 位置放在 Show 之后：Move 对停靠中的面板无效（SDK 文档），
+    // 所以 AI 如果把它放回了原来的面板组，这里不会把它拽出来。
+    if (gPanelPrefs.innerW >= 80 && gPanelPrefs.innerH >= 60) {
+        AISize sz(gPanelPrefs.innerW, gPanelPrefs.innerH);
+        if (sAIPanel->SetSize(gPanel, sz) != kNoErr)
+            SGLog("app started: SetSize(%dx%d) failed", gPanelPrefs.innerW, gPanelPrefs.innerH);
+    }
+
+    if (gPanelPrefs.hasRect) {
+        AIPoint pt;                       // AIPoint 是整数坐标（= Windows POINT）
+        pt.h = static_cast<ai::int32>(gPanelPrefs.rect.left);
+        pt.v = static_cast<ai::int32>(gPanelPrefs.rect.top);
+        const AIErr e = sAIPanel->Move(gPanel, pt);
+        SGLog("app started: Move to %ld,%ld -> err %d%s",
+              gPanelPrefs.rect.left, gPanelPrefs.rect.top, (int)e,
+              e == kNoErr ? "" : " (docked, ignored)");
+    }
+
+    if (gPanelPrefs.minimized) sAIPanel->ChangeIsMinimized(gPanel, true);
+
+    SGEnsureContent();
+    SGPanelRefresh();
+}
+
+// 只在 AI 里登记一个面板对象（外框由 AI 画），不显示、不建内容窗口。
+// 目的：让面板在“工作区恢复”之前就存在，AI 才有可能把它放回原来的面板组。
+// 内容区要等 kAIApplicationStartedNotifier（AI 的 UI 就绪）再建。
+bool SGPanelCreateFrame()
 {
     SGEnsureOptionalSuites();
 
-    if (gPanel) {
-        if (sAIPanel) sAIPanel->Show(gPanel, true);
-        gPanelShown = true;
-        SGEnsureContent();
-        SGPanelRefresh();
-        return true;
-    }
+    if (gPanel) return true;
 
     if (!sAIPanel || !gPluginRef) {
-        SGLog("panel: cannot create (suite=%p pluginRef=%p)", (void*)sAIPanel, (void*)gPluginRef);
+        SGLog("panel: cannot create frame (suite=%p pluginRef=%p)",
+              (void*)sAIPanel, (void*)gPluginRef);
         return false;
     }
 
-    SGEnsureFlyout();
+    SGEnsureFlyout();   // 弹出菜单套件可能还没好，这时 gFlyout 为 NULL（只是缩进菜单里没图标）
 
     AISize minSize(244, 252);
     AISize prefConst(244, 264);
@@ -382,8 +622,24 @@ bool SGPanelCreate()
     sAIPanel->SetClosedNotifyProc(gPanel, SGOnPanelClosed);
     sAIPanel->SetFlyoutMenuProc(gPanel, SGOnPanelFlyout);
 
-    sAIPanel->Show(gPanel, true);
-    gPanelShown = true;
+    SGLog("panel: frame created ahead of startup (flyout=%s)",
+          gFlyout ? "yes" : "no");
+    return true;
+}
+
+bool SGPanelCreate(bool show)
+{
+    if (!SGPanelCreateFrame()) return false;
+
+    if (show) {
+        sAIPanel->Show(gPanel, true);
+        gPanelShown = true;
+        gPanelPrefs.wasClosed = false;
+    } else {
+        // 上次是用户主动关的：即使 AI 恢复了工作区把它弹出来，这里也压回去
+        sAIPanel->Show(gPanel, false);
+        gPanelShown = false;
+    }
 
     if (!SGEnsureContent()) {
         SGLog("panel: frame created but content failed");
@@ -391,10 +647,12 @@ bool SGPanelCreate()
     }
 
     SGPanelSyncOptions();
-    gStatusText.clear();
-    SGApplyStatus();
-    SGLog("panel: created (content %p, dark=%d)", (void*)gContent,
-          SGThemeIsDark() ? 1 : 0);
+    if (show) {
+        gStatusText.clear();
+        SGApplyStatus();
+    }
+    SGLog("panel: created/shown (content %p, dark=%d, shown=%d)", (void*)gContent,
+          SGThemeIsDark() ? 1 : 0, gPanelShown ? 1 : 0);
     return true;
 }
 
@@ -409,16 +667,31 @@ void SGPanelToggle()
     if (sAIPanel && sAIPanel->IsShown(gPanel, shown) == kNoErr && shown) {
         sAIPanel->Show(gPanel, false);
         gPanelShown = false;
+        // 用户主动隐藏了：连“启动时自动打开”也要记住这次意图
+        gPanelPrefs.wasClosed = true;
+        SGCaptureGeometry();
+        SGPanelSavePrefs();
+        SGLog("panel: hidden by user -> remembered");
     } else if (sAIPanel) {
         sAIPanel->Show(gPanel, true);
         gPanelShown = true;
+        gPanelPrefs.wasClosed = false;
+        if (gPanel) SGCaptureGeometry();
+        SGPanelSavePrefs();
         SGEnsureContent();
         SGPanelRefresh();
+        SGLog("panel: shown by user -> remembered");
     }
 }
 
 void SGPanelDestroy()
 {
+    if (!gDestroying) {
+        // 销毁之前先把“这次的样子”存下来，下次启动才能原样还原
+        SGPanelSavePrefs();
+        gDestroying = true;
+    }
+
     if (gContent) {
         ::DestroyWindow(gContent);
         gContent = nullptr;

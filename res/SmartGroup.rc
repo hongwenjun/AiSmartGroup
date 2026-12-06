@@ -51,8 +51,8 @@ END
 // 版本信息
 //----------------------------------------------------------------------------
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION    1,2,0,0
- PRODUCTVERSION 1,2,0,0
+ FILEVERSION    1,2,1,0
+ PRODUCTVERSION 1,2,1,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         VOS_NT_WINDOWS32
@@ -67,11 +67,11 @@ BEGIN
             VALUE "Author",           "兰雅 lyvba.com"
             VALUE "LegalCopyright",   "Copyright (C) 2026 兰雅  lyvba.com"
             VALUE "FileDescription",  "兰雅智能群组 (AI Smart Group) - 按蒙板边界与辅助线自动群组，带 AI 原生浮动面板 / box based auto grouping for Illustrator"
-            VALUE "FileVersion",      "1.2.0.0"
+            VALUE "FileVersion",      "1.2.1.0"
             VALUE "InternalName",     "AiSmartGroup"
             VALUE "OriginalFilename", "AiSmartGroup.aip"
             VALUE "ProductName",      "兰雅智能群组"
-            VALUE "ProductVersion",   "1.2.0.0"
+            VALUE "ProductVersion",   "1.2.1.0"
             VALUE "Comments",         "外框：蒙板可见边界 + 辅助线按路径几何计算；带 Illustrator 原生浮动面板。 https://lyvba.com"
         END
     END

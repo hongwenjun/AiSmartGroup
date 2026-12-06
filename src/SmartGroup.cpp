@@ -1121,7 +1121,7 @@ ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
 
     // 整体展开一个大群组时先确认：这种操作一次会动几百个对象，
     // 而用户可能以为自己只选了看得见的那几个（v1.0.2 就是这么出事的）。
-    if (sel.expandedRoot && items.size() > 200) {
+    if (sel.expandedRoot && items.size() > 30000) {
         wchar_t q[600] = { 0 };
         _snwprintf_s(q, _countof(q), _TRUNCATE,
             L"你选中的是 1 个群组/子图层，插件会把它里面的 %d 个对象全部重新分组。\n\n"

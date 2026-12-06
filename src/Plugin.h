@@ -19,8 +19,8 @@
 
 //------------------------------ 基本信息 -----------------------------------
 #define SG_PLUGIN_NAME        "LanYa Smart Group (兰雅智能群组)"
-#define SG_PLUGIN_VERSION     "1.2.0"
-#define SG_PLUGIN_VERSION_W   L"1.2.0"
+#define SG_PLUGIN_VERSION     "1.2.1"
+#define SG_PLUGIN_VERSION_W   L"1.2.1"
 
 //------------------------------ 作者信息 -----------------------------------
 #define SG_PLUGIN_AUTHOR      "兰雅"
