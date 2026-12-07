@@ -97,7 +97,7 @@ POINT CenterOf(RECT r)
 
 void InteractionTest()
 {
-    std::printf("\n== 面板交互自测 (244x252) ==\n");
+    std::printf("\n== 面板交互自测 (244x204) ==\n");
 
     HINSTANCE inst = ::GetModuleHandleW(nullptr);
 
@@ -108,9 +108,9 @@ void InteractionTest()
     ::RegisterClassExW(&wc);
 
     HWND host = ::CreateWindowExW(WS_EX_TOOLWINDOW, L"SGPreviewHost", L"host",
-                                  WS_POPUP | WS_VISIBLE, 60, 60, 244, 252,
+                                  WS_POPUP | WS_VISIBLE, 60, 60, 244, 204,
                                   nullptr, nullptr, inst, nullptr);
-    HWND c = sgui::Create(inst, host, 0, 0, 244, 252, sgui::Theme(), &OnAction, nullptr);
+    HWND c = sgui::Create(inst, host, 0, 0, 244, 204, sgui::Theme(), &OnAction, nullptr);
     if (!c) { std::printf("  content create FAILED\n"); ++g_fail; ::DestroyWindow(host); return; }
 
     sgui::State st;
@@ -118,7 +118,7 @@ void InteractionTest()
     st.includeGuides = true;
     st.unit = 0;
     sgui::SetState(c, st);
-    ::SendMessageW(c, WM_SIZE, 0, MAKELPARAM(244, 252));
+    ::SendMessageW(c, WM_SIZE, 0, MAKELPARAM(244, 204));
 
     // 1) 勾选框：辅助线计入外框
     g_lastAction = 0;
@@ -241,7 +241,7 @@ int wmain()
     st.status    = L"12 个对象 → 3 组 · 2 个单独\n容差 2.50 mm · 辅助线 4 · 6.3 ms";
 
     sgui::Theme dark;                       // 默认就是深色
-    Render(L"panel_dark.bmp", dark, st, 268, 280);
+    Render(L"panel_dark.bmp", dark, st, 244, 204);
 
     sgui::Theme light;
     light.dark      = false;
@@ -251,7 +251,8 @@ int wmain()
     light.border    = RGB(198, 198, 198);
     light.fieldBg   = RGB(255, 255, 255);
     light.fieldText = RGB(20, 20, 20);
-    Render(L"panel_light.bmp", light, st, 244, 252);
+    Render(L"panel_light.bmp", light, st, 244, 204);
+    Render(L"panel_min.bmp",   dark,  st, 244, 188);   // 最小高度：确认不裁切
 
     InteractionTest();
 

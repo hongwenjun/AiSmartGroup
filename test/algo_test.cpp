@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <random>
@@ -178,7 +179,42 @@ int main()
         Expect(SamePartition(g6, BruteForce(rects, 6.0)), "网格场景与暴力实现一致");
     }
 
-    std::printf("== 6. 规模测试 ==\n");
+    std::printf("== 6. 负容差收缩过度不应反向变大 ==\n");
+    {
+        // 以前的实现：2pt 的小点 + 容差 -10 → left>right，Normalize 交换端点后
+        // 得到 18pt 的框，比原来大 9 倍，旁边的对象就被误并进来了。
+        sg::Rect dot{ 0, 0, 2, 2 };
+        sg::Normalize(dot);
+        sg::Expand(dot, -10.0);
+        sg::Normalize(dot);
+        Expect(std::fabs(sg::Width(dot))  < 1e-9, "2pt 小点收缩过度后宽度应为 0");
+        Expect(std::fabs(sg::Height(dot)) < 1e-9, "2pt 小点收缩过度后高度应为 0");
+
+        // 10pt 框 + -6：正确是 0，以前会得到 2
+        sg::Rect ten{ 0, 0, 10, 10 };
+        sg::Expand(ten, -6.0);
+        sg::Normalize(ten);
+        Expect(std::fabs(sg::Width(ten))  < 1e-9, "10pt 框 tol=-6 宽度应为 0");
+        Expect(std::fabs(sg::Height(ten)) < 1e-9, "10pt 框 tol=-6 高度应为 0");
+
+        // 没越界时行为和以前一致：10pt 框 -4 应剩 2pt，且以中心对称
+        sg::Rect quarter{ 0, 0, 10, 10 };
+        sg::Expand(quarter, -4.0);
+        sg::Normalize(quarter);
+        Expect(std::fabs(sg::Width(quarter) - 2.0) < 1e-9, "10pt 框 tol=-4 应剩 2pt");
+        Expect(std::fabs(quarter.left - 4.0) < 1e-9 && std::fabs(quarter.right - 6.0) < 1e-9,
+               "收缩应保持中心不动");
+
+        // 端到端：两个相距 3pt 的 2pt 小点，容差 -10 不该因为“膨胀”被并成一组
+        std::vector<sg::Rect> rects = {
+            { 0, 0, 2, 2 },
+            { 5, 0, 7, 2 },
+        };
+        auto g = sg::ClusterRects(rects, -10.0);
+        Expect(g.size() == 2, "收缩过度的小对象不应反向膨胀后被合并");
+    }
+
+    std::printf("== 7. 规模测试 ==\n");
     {
         std::mt19937 rng(7);
         std::uniform_real_distribution<double> pos(0.0, 20000.0);

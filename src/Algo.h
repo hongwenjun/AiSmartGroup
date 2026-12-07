@@ -44,13 +44,37 @@ inline void Normalize(Rect& r)
 }
 
 // 向外扩张 d（d 为负则向内收缩）。与 CDR 版 expand_bounding_boxes 一致。
+//
+// v1.2.2 修的 bug：d 为负且 |d| 超过一半宽/高时，left 会跑到 right 右边，
+// 靠 Normalize 交换端点就变成 |w - 2d| —— 框反而“镜像”变大了：
+//   2pt 的小点 + 容差 -2.83pt  →  3.66pt（本该收缩到 0）
+//   10pt 的框 + 容差 -6        →  2pt（本该 0）
+// 选中一堆小图标再给个负数容差时，这些对象的框会膨胀，把旁边无关的对象并进来。
+// 现在收缩量按中心对称夹住：最多收到中心点（宽/高归 0），不会再反向长大。
 inline void Expand(Rect& r, double d)
 {
+    if (d > 0.0) {
+        r.left   -= d;
+        r.right  += d;
+        r.bottom -= d;
+        r.top    += d;
+        return;
+    }
     if (d == 0.0) return;
-    r.left   -= d;
-    r.right  += d;
-    r.bottom -= d;
-    r.top    += d;
+
+    const double inv = -d;                                  // 需要收进来的量
+    const double cx  = (r.left + r.right) * 0.5;
+    const double cy  = (r.bottom + r.top)  * 0.5;
+
+    double halfW = (r.right - r.left) * 0.5;
+    double halfH = (r.top - r.bottom) * 0.5;
+    halfW = (halfW > inv) ? halfW - inv : 0.0;              // 不足就收到中心点
+    halfH = (halfH > inv) ? halfH - inv : 0.0;
+
+    r.left   = cx - halfW;
+    r.right  = cx + halfW;
+    r.bottom = cy - halfH;
+    r.top    = cy + halfH;
 }
 
 // AABB 相交判定，开区间（仅边贴边不算相交），与 CDR 版 isOverlapped 一致。

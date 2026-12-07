@@ -9,7 +9,6 @@
 //----------------------------------------------------------------------------
 #include "Plugin.h"
 #include "Suites.h"
-#include "Commands.h"
 #include "Panel.h"
 
 #include <cstring>
@@ -22,10 +21,8 @@
 SPPluginRef      gPluginRef      = nullptr;
 HINSTANCE        gInstance       = nullptr;
 
-AIMenuItemHandle gMenuSmartGroup = nullptr;
-AIMenuItemHandle gMenuRepeat     = nullptr;
+// v1.2.4 起菜单只剩“群组面板”一项：智能群组 / 再群组 / 关于都只从面板里进。
 AIMenuItemHandle gMenuPanel      = nullptr;
-AIMenuItemHandle gMenuAbout      = nullptr;
 
 // 通知器（主题变化重绘面板、AI 启动完成后还原面板、退出时销毁面板）
 AINotifierHandle gNotifyBrightness = nullptr;
@@ -36,82 +33,29 @@ SGOptions        gOptions;
 
 namespace {
 
-// 菜单最终装到了哪个组里（诊断用）
-const char* gMenuGroupUsed = "(none)";
-
-// 往指定菜单组里塞一个菜单项
-// utf8Text == nullptr 表示分隔线（SDK 要求 itemText 为空）
-ASErr SGAddOneItem(const char* groupName, const char* utf8Text,
-                   AIMenuItemOption options, AIMenuItemHandle* out)
+// 菜单里只留一个“群组面板”：它是打开面板的唯一入口（面板被关掉后要靠它叫回来）。
+// 智能群组 / 参数设置 / 关于都在面板里，菜单里再来一套是重复入口，v1.2.4 删掉了。
+ASErr SGAddPanelMenuItem(const char* groupName)
 {
-    if (!sAIMenu) return kNoErr;
+    if (!sAIMenu || !gPluginRef) return kNoErr;
 
     AIPlatformAddMenuItemDataUS data;
     data.groupName = groupName;
-    if (utf8Text) data.itemText = SGText(utf8Text);
+    data.itemText  = SGText("群组面板");
 
-    ASErr err = sAIMenu->AddMenuItem(gPluginRef, nullptr, &data, options, out);
-    if (err != kNoErr) {
-        SGLog("AddMenuItem(group=\"%s\", text=\"%s\") -> err %d",
-              groupName, utf8Text ? utf8Text : "(separator)", (int)err);
-    }
-    return err;
-}
-
-ASErr SGAddMenuItems(const char* groupName)
-{
-    // 面板放第一条：新用户最想点的是“面板”，而不是“对话框”
-    ASErr err = SGAddOneItem(groupName, "群组面板", kMenuItemNoOptions, &gMenuPanel);
-    if (err != kNoErr) return err;
-
-    err = SGAddOneItem(groupName, "智能群组…", kMenuItemNoOptions, &gMenuSmartGroup);
-    if (err != kNoErr) return err;
-
-    err = SGAddOneItem(groupName, "按上次容差再群组", kMenuItemNoOptions, &gMenuRepeat);
-    if (err != kNoErr) return err;
-
-    AIMenuItemHandle sep = nullptr;
-    SGAddOneItem(groupName, nullptr, kMenuItemIsSeparator, &sep);   // 分隔线失败不影响后续
-
-    err = SGAddOneItem(groupName, "关于 兰雅智能群组", kMenuItemNoOptions, &gMenuAbout);
-    return err;
-}
-
-// 尝试把 “智能群组” 子菜单挂到 parentGroup 下；成功返回 kNoErr
-ASErr SGAttachSubMenu(const char* parentGroup)
-{
-    AIPlatformAddMenuItemDataUS data;
-    data.groupName = parentGroup;
-    data.itemText  = SGText(SG_MENU_GROUP_TITLE);
-
-    AIMenuItemHandle root = nullptr;
-    ASErr err = sAIMenu->AddMenuItem(gPluginRef, nullptr, &data,
-                                    kMenuItemNoOptions, &root);
-    if (err != kNoErr || !root) {
-        SGLog("attach: AddMenuItem into \"%s\" failed (err %d)", parentGroup, (int)err);
+    AIMenuItemHandle item = nullptr;
+    const ASErr err = sAIMenu->AddMenuItem(gPluginRef, nullptr, &data,
+                                           kMenuItemNoOptions, &item);
+    if (err != kNoErr || !item) {
+        SGLog("AddMenuItem(group=\"%s\") -> err %d (item=%p)",
+              groupName, (int)err, (void*)item);
         return (err != kNoErr) ? err : kNoErr;
     }
 
-    AIMenuGroup group = nullptr;
-    err = sAIMenu->AddMenuGroupAsSubMenu(SG_MENU_GROUP_NAME, kMenuGroupNoOptions,
-                                         root, &group);
-    if (err != kNoErr) {
-        SGLog("attach: AddMenuGroupAsSubMenu failed (err %d)", (int)err);
-        return err;
-    }
-
-    err = SGAddMenuItems(SG_MENU_GROUP_NAME);
-    if (err != kNoErr) {
-        SGLog("attach: adding sub items failed (err %d)", (int)err);
-        return err;
-    }
-
-    gMenuGroupUsed = parentGroup;
-    SGLog("menu installed under group \"%s\"", parentGroup);
+    gMenuPanel = item;
     return kNoErr;
 }
 
-// 安装 “智能群组” 子菜单
 ASErr SGAddMenus()
 {
     if (!sAIMenu) {
@@ -127,12 +71,14 @@ ASErr SGAddMenus()
     // 所以这里按优先级依次尝试真正出现在菜单栏里的组。
     const char* candidates[] = {
         kWindowUtilsMenuGroup,     // 窗口 > 实用程序  （推荐，和官方示例一致）
-        kHelpMenuGroup,            // 帮助菜单
-        kAboutMenuGroup            // 帮助 > 关于插件
+        kHelpMenuGroup             // 帮助菜单
     };
 
     for (const char* parent : candidates) {
-        if (SGAttachSubMenu(parent) == kNoErr) return kNoErr;
+        if (SGAddPanelMenuItem(parent) == kNoErr && gMenuPanel) {
+            SGLog("menu installed: \"群组面板\" under \"%s\"", parent);
+            return kNoErr;
+        }
     }
 
     SGLog("!! menu install FAILED on every candidate group");
@@ -221,9 +167,9 @@ ASErr SGStartup(SPInterfaceMessage* message)
           (void*)sAIDocument, (void*)sAIPath, (void*)sAIPathStyle, (void*)sAILayer);
 
     SGOptionsLoad();
-    SGLog("options: tol=%.3f unit=%d sameLayer=%d select=%d report=%d",
-          gOptions.tolerance, gOptions.unit, (int)gOptions.sameLayer,
-          (int)gOptions.selectResult, (int)gOptions.showReport);
+    SGLog("options: tol=%.3f unit=%d report=%d guides=%d merge=%d",
+          gOptions.tolerance, gOptions.unit, (int)gOptions.showReport,
+          (int)gOptions.includeGuides, gOptions.mergeLayers);
 
     // 面板上次的开关/位置（真正建面板要等 kAIApplicationStartedNotifier）
     SGPanelLoadPrefs();
@@ -244,28 +190,22 @@ void SGShutdown()
 {
     SGLog("==== shutdown ====");
     SGPanelDestroy();          // 面板必须在套件释放之前销毁
-    gMenuSmartGroup = nullptr;
-    gMenuRepeat     = nullptr;
     gMenuPanel      = nullptr;
-    gMenuAbout      = nullptr;
     gPluginRef      = nullptr;
     SGReleaseSuites();
 }
 
 //------------------------------ 菜单分发 ------------------------------------
+// 现在只有一个菜单项（群组面板），其余命令都从面板上走。
 ASErr SGHandleMenu(AIMenuMessage* message)
 {
     if (!message) return kNoErr;
 
-    const AIMenuItemHandle item = message->menuItem;
-    SGLog("menu click: item=%p (panel=%p smart=%p repeat=%p about=%p)",
-          (void*)item, (void*)gMenuPanel, (void*)gMenuSmartGroup,
-          (void*)gMenuRepeat, (void*)gMenuAbout);
-
-    if (item && item == gMenuPanel) { SGPanelToggle(); return kNoErr; }
-    if (item && item == gMenuSmartGroup) return SGCmdSmartGroup(true);
-    if (item && item == gMenuRepeat)     return SGCmdSmartGroup(false);
-    if (item && item == gMenuAbout)      return SGCmdAbout();
+    if (message->menuItem && message->menuItem == gMenuPanel) {
+        SGLog("menu click: panel toggle");
+        SGPanelToggle();
+        return kNoErr;
+    }
 
     SGLog("menu click: unknown item, ignore");
     return kNoErr;   // 不是自己的菜单项

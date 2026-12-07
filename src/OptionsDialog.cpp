@@ -46,8 +46,15 @@ void FillControls(HWND hDlg, const SGOptions& o)
     ::SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"磅 (pt)"));
     ::SendMessageW(combo, CB_SETCURSEL, (o.unit == 1) ? 1 : 0, 0);
 
-    ::CheckDlgButton(hDlg, IDC_CHK_SAMELAYER, o.sameLayer    ? BST_CHECKED : BST_UNCHECKED);
-    ::CheckDlgButton(hDlg, IDC_CHK_SELECT,    o.selectResult ? BST_CHECKED : BST_UNCHECKED);
+    // 多图层策略：0 询问 / 1 总是合并 / 2 按图层分组
+    HWND multi = ::GetDlgItem(hDlg, IDC_COMBO_MULTILAYER);
+    ::SendMessageW(multi, CB_RESETCONTENT, 0, 0);
+    ::SendMessageW(multi, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"先询问（推荐）"));
+    ::SendMessageW(multi, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"总是合并到最上层"));
+    ::SendMessageW(multi, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"按图层分别分组"));
+    const int sel = (o.mergeLayers >= 1 && o.mergeLayers <= 2) ? o.mergeLayers : 0;
+    ::SendMessageW(multi, CB_SETCURSEL, sel, 0);
+
     ::CheckDlgButton(hDlg, IDC_CHK_REPORT,    o.showReport   ? BST_CHECKED : BST_UNCHECKED);
     ::CheckDlgButton(hDlg, IDC_CHK_GUIDES,    o.includeGuides ? BST_CHECKED : BST_UNCHECKED);
 }
@@ -94,8 +101,10 @@ INT_PTR CALLBACK OptionsDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
             const LRESULT sel = ::SendMessageW(combo, CB_GETCURSEL, 0, 0);
             opt->unit = (sel == 1) ? 1 : 0;
 
-            opt->sameLayer    = (::IsDlgButtonChecked(hDlg, IDC_CHK_SAMELAYER) == BST_CHECKED);
-            opt->selectResult = (::IsDlgButtonChecked(hDlg, IDC_CHK_SELECT)    == BST_CHECKED);
+            HWND multi = ::GetDlgItem(hDlg, IDC_COMBO_MULTILAYER);
+            const LRESULT msel = ::SendMessageW(multi, CB_GETCURSEL, 0, 0);
+            opt->mergeLayers = (msel >= 1 && msel <= 2) ? static_cast<int>(msel) : 0;
+
             opt->showReport   = (::IsDlgButtonChecked(hDlg, IDC_CHK_REPORT)    == BST_CHECKED);
             opt->includeGuides = (::IsDlgButtonChecked(hDlg, IDC_CHK_GUIDES)   == BST_CHECKED);
 
@@ -120,6 +129,56 @@ INT_PTR CALLBACK OptionsDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
     return FALSE;
 }
 
+//----------------------------------------------------------------------------
+// 多图层确认框（v1.2.3）
+//
+// 为什么单独做一个对话框、而不是 MessageBox：需要「不再询问」这个勾选框。
+// 三个按钮分别对应：合并到最上层后分组 / 按图层分别分组 / 取消。
+//----------------------------------------------------------------------------
+struct MergeAskData {
+    const wchar_t* text  = nullptr;
+    bool           noAsk = false;
+};
+
+INT_PTR CALLBACK MergeDlgProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    MergeAskData* st = reinterpret_cast<MergeAskData*>(
+        ::GetWindowLongPtrW(hDlg, GWLP_USERDATA));
+
+    switch (msg) {
+    case WM_INITDIALOG:
+        st = reinterpret_cast<MergeAskData*>(lp);
+        ::SetWindowLongPtrW(hDlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+        if (st && st->text) ::SetDlgItemTextW(hDlg, IDC_MERGE_TEXT, st->text);
+        CenterOnScreen(hDlg);
+        return TRUE;
+
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case IDC_BTN_MERGE:
+        case IDC_BTN_SPLIT:
+            if (st) st->noAsk =
+                (::IsDlgButtonChecked(hDlg, IDC_CHK_MERGE_NOASK) == BST_CHECKED);
+            ::EndDialog(hDlg, (LOWORD(wp) == IDC_BTN_MERGE) ? 1 : 2);
+            return TRUE;
+        case IDCANCEL:
+            ::EndDialog(hDlg, 0);
+            return TRUE;
+        default:
+            break;
+        }
+        break;
+
+    case WM_CLOSE:
+        ::EndDialog(hDlg, 0);
+        return TRUE;
+
+    default:
+        break;
+    }
+    return FALSE;
+}
+
 } // namespace
 
 bool SGShowOptionsDialog(SGOptions& opt)
@@ -132,6 +191,26 @@ bool SGShowOptionsDialog(SGOptions& opt)
                                         OptionsDlgProc,
                                         reinterpret_cast<LPARAM>(&opt));
     return r == IDOK;
+}
+
+int SGAskMultiLayerMerge(const wchar_t* message, bool* dontAsk)
+{
+    if (dontAsk) *dontAsk = false;
+    // 没有模块句柄就没法建对话框；此时走“按图层分组”这条安全路径，
+    // 免得在不该改结构的时候偷偷改结构。
+    if (!gInstance) return 2;
+
+    MergeAskData st;
+    st.text  = message;
+    st.noAsk = false;
+
+    const INT_PTR r = ::DialogBoxParamW(gInstance,
+                                        MAKEINTRESOURCEW(SG_IDD_MERGE),
+                                        SGMainWindow(),
+                                        MergeDlgProc,
+                                        reinterpret_cast<LPARAM>(&st));
+    if (dontAsk) *dontAsk = st.noAsk;
+    return (r == 1 || r == 2) ? static_cast<int>(r) : 0;
 }
 
 //----------------------------------------------------------------------------
@@ -163,10 +242,18 @@ void SGOptionsLoad()
 
     DWORD dw = 0;
     if (readDword(L"Unit", dw))         gOptions.unit         = (dw == 1) ? 1 : 0;
-    if (readDword(L"SameLayer", dw))    gOptions.sameLayer    = (dw != 0);
-    if (readDword(L"SelectResult", dw)) gOptions.selectResult = (dw != 0);
     if (readDword(L"ShowReport", dw))   gOptions.showReport   = (dw != 0);
     if (readDword(L"IncludeGuides", dw)) gOptions.includeGuides = (dw != 0);
+
+    // v1.2.7：旧版把 MergeLayers 的默认值 0（每次询问）写进注册表过，
+    // 如果直接读回来，升级后仍然会被问一句。所以用一个 OptsVer 标记做迁移：
+    // 标记缺失或小于 2 时，注册表里的 0 视为“没设过”，沿用新默认（总是合并）。
+    DWORD ver = 0;
+    const bool hasVer = readDword(L"OptsVer", ver);
+    if (readDword(L"MergeLayers", dw)) {
+        const bool askFromOldDefault = (!hasVer || ver < 2) && (dw == 0);
+        if (!askFromOldDefault && dw <= 2) gOptions.mergeLayers = static_cast<int>(dw);
+    }
 
     ::RegCloseKey(key);
 }
@@ -189,10 +276,10 @@ void SGOptionsSave()
                          reinterpret_cast<const BYTE*>(&v), sizeof(v));
     };
     writeDword(L"Unit",         static_cast<DWORD>(gOptions.unit));
-    writeDword(L"SameLayer",    gOptions.sameLayer    ? 1u : 0u);
-    writeDword(L"SelectResult", gOptions.selectResult ? 1u : 0u);
     writeDword(L"ShowReport",   gOptions.showReport   ? 1u : 0u);
     writeDword(L"IncludeGuides", gOptions.includeGuides ? 1u : 0u);
+    writeDword(L"MergeLayers",  static_cast<DWORD>(gOptions.mergeLayers));
+    writeDword(L"OptsVer",      2u);      // v1.2.7 的参数布局版本（见 SGOptionsLoad 的迁移）
 
     ::RegCloseKey(key);
 }

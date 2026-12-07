@@ -36,8 +36,6 @@ struct Theme {
 struct State {
     double tolerance     = 1.0;
     int    unit          = 0;        // 0 = mm，1 = pt
-    bool   sameLayer     = true;
-    bool   selectResult  = true;
     bool   showReport    = true;
     bool   includeGuides = true;
     std::wstring status;             // 状态区文字（可多行）
@@ -50,8 +48,6 @@ enum Action {
     kActionOptions,      // 打开参数对话框
     kActionUnit,         // mm/pt 切换
     kActionTolerance,    // 容差被改过（回车确认）
-    kActionToggleSameLayer,
-    kActionToggleSelect,
     kActionToggleReport,
     kActionToggleGuides
 };

@@ -75,8 +75,8 @@ std::vector<std::vector<int>> ClusterSubset(const std::vector<Rect>& rects,
     for (std::size_t k = 0; k < m; ++k) {
         Rect r = rects[static_cast<std::size_t>(subset[k])];
         Normalize(r);
-        Expand(r, expand);
-        Normalize(r);          // 收缩过度时兜底，避免出现 left > right
+        Expand(r, expand);     // 收缩过度时已在 Expand 内部夹到中心点，不会反向变大
+        Normalize(r);          // 再兜一道，保证聚类时 left<=right / bottom<=top
         box[k] = r;
     }
 

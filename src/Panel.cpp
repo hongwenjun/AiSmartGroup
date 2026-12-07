@@ -29,6 +29,23 @@ HWND                 gContent     = nullptr;
 bool                 gPanelShown  = false;
 std::wstring         gStatusText;
 
+// 内容区窗口的建立/自愈（定义在文件后面，回调里要用，先声明）
+bool SGEnsureContent();
+
+//------------------------------ 面板尺寸 ------------------------------------
+//
+// v1.2.8：面板去掉了两行勾选项（“只在同一图层内群组”“完成后选中结果”），
+// 内容自然高度从 252 降到约 200，所以最小/默认尺寸跟着收。
+//   · 内容区固定部分：上边距 12 + 容差行 24 + 间隙 8 + 2×22 勾选 + 间隙 6
+//                    + 按钮 30 + 间隙 12 = 136
+//   · 状态区至少留 2 行（约 34）+ 底部签名 18 → 188 左右
+const int kPanelW        = 244;
+const int kPanelMinH     = 196;
+const int kPanelDefaultH = 204;   // 默认/停靠中的推荐高度（状态区约 3 行）
+// 记住上次尺寸时顺带记一个“版式版本”：老版本存下来的 252 是给 4 行用的，
+// 换了版式就一次性换成新默认高度，用户不用自己再拖一遍。
+const DWORD kPanelLayoutVer = 2;
+
 //------------------------------ 面板状态（下次启动要还原什么） ---------------
 //
 // AIPanelSuite 只管“这一次运行”：
@@ -44,11 +61,15 @@ struct SGPanelPrefs {
     RECT rect      = { 0, 0, 0, 0 };   // 屏幕坐标（含面板外框）
     int  innerW    = 0;       // 内容区尺寸，恢复时喂给 SetSize
     int  innerH    = 0;
+    DWORD layoutVer = 0;      // 记下这份尺寸是按哪一版版式存的（见 kPanelLayoutVer）
     bool minimized = false;
 };
 
 SGPanelPrefs gPanelPrefs;
 bool         gDestroying = false;   // Destroy 期间不响应回调，免得把状态写反
+// v1.2.5：关闭回调自己的重入保护。AI 会对 Show(false) 再回一次“关闭”，
+// 原来回调里又调 Show(false)，两者互相触发，每秒两千次，AI 直接卡死。
+bool         gPanelClosing = false;
 
 const wchar_t* kPanelRegKey = L"Software\\AI Smart Group";
 
@@ -286,29 +307,22 @@ void SGOnContentAction(int action, void* /*userData*/)
     switch (action) {
     case sgui::kActionUnit:
     case sgui::kActionTolerance:
-    case sgui::kActionToggleSameLayer:
-    case sgui::kActionToggleSelect:
     case sgui::kActionToggleReport:
     case sgui::kActionToggleGuides:
-        // 面板上的参数就是全局参数：改了就存注册表，菜单命令也用同一份
+        // 面板上的参数就是全局参数：改了就存注册表，参数对话框和命令共用同一份
         gOptions.tolerance     = st.tolerance;
         gOptions.unit          = st.unit;
-        gOptions.sameLayer     = st.sameLayer;
-        gOptions.selectResult  = st.selectResult;
         gOptions.showReport    = st.showReport;
         gOptions.includeGuides = st.includeGuides;
         SGOptionsSave();
-        SGLog("panel: options -> tol=%.3f unit=%d sameLayer=%d select=%d report=%d guides=%d",
-              gOptions.tolerance, gOptions.unit, (int)gOptions.sameLayer,
-              (int)gOptions.selectResult, (int)gOptions.showReport,
-              (int)gOptions.includeGuides);
+        SGLog("panel: options -> tol=%.3f unit=%d report=%d guides=%d merge=%d",
+              gOptions.tolerance, gOptions.unit, (int)gOptions.showReport,
+              (int)gOptions.includeGuides, gOptions.mergeLayers);
         return;
 
     case sgui::kActionGroup: {
         gOptions.tolerance     = st.tolerance;
         gOptions.unit          = st.unit;
-        gOptions.sameLayer     = st.sameLayer;
-        gOptions.selectResult  = st.selectResult;
         gOptions.showReport    = st.showReport;
         gOptions.includeGuides = st.includeGuides;
         SGOptionsSave();
@@ -337,7 +351,10 @@ void SGOnContentAction(int action, void* /*userData*/)
 
 void AIAPI SGOnPanelSizeChanged(AIPanelRef /*panel*/)
 {
-    if (!gPanel || !gContent || !sAIPanel) return;
+    // v1.2.5：原来这里一进门就检查 gContent，AI 重建面板框架时句柄会变成
+    // “非空但已失效”，MoveWindow 静默失败、内容区永远白板。改成先自愈。
+    if (!gPanel || !sAIPanel) return;
+    if (!SGEnsureContent()) return;
 
     AIPanelPlatformWindow win = nullptr;
     if (sAIPanel->GetPlatformWindow(gPanel, win) != kNoErr || !win) return;
@@ -353,22 +370,38 @@ void AIAPI SGOnPanelSizeChanged(AIPanelRef /*panel*/)
 void AIAPI SGOnPanelVisibilityChanged(AIPanelRef /*panel*/, AIBoolean isVisible)
 {
     if (gDestroying) return;
-    gPanelShown = (isVisible != 0);
+
+    const bool nowShown = (isVisible != 0);
+    if (nowShown == gPanelShown) return;    // 同一状态重复回调：忽略，别把日志写爆
+
+    gPanelShown = nowShown;
     SGLog("panel: visibility -> %d", gPanelShown ? 1 : 0);
 }
 
-void AIAPI SGOnPanelClosed(AIPanelRef panel)
+void AIAPI SGOnPanelClosed(AIPanelRef /*panel*/)
 {
-    // 用户点了面板上的关闭按钮：只是隐藏，不销毁（下次点菜单能秒开）
-    if (gDestroying) return;
+    // ---- v1.2.5 修复：这里是崩溃点 ----
+    // 原实现最后有一句 sAIPanel->Show(panel, false)，本意是"确认隐藏"。
+    // 但 AI 会把 Show(false) 当成又一次“面板已关闭”，同步/异步地再回调进来，
+    // 于是：关闭回调 → Show(false) → 关闭回调 → … 死循环。
+    // 2026-12-07 的日志里这串循环每秒约 2100 条、持续 21 秒、写了 4.4 万行，
+    // 期间还在不停写注册表（每次 SGPanelSavePrefs），最后 AI 卡死崩溃。
+    //
+    // 面板被 × 关掉时，AI 自己已经把窗口收起来了，插件不需要、也不应该再隐藏一次。
+    // 再加一道 gPanelClosing 防止别的原因造成的重入。
+    if (gDestroying || gPanelClosing) return;
+
+    gPanelClosing = true;
 
     gPanelPrefs.wasClosed = true;      // 这是“主动关”，下次启动别再弹出来
-    if (gPanel) SGCaptureGeometry();
-    SGPanelSavePrefs();                // 记住关闭 + 当前位置
-
-    if (sAIPanel && panel) sAIPanel->Show(panel, false);
+    if (gPanel) {
+        SGCaptureGeometry();
+        SGPanelSavePrefs();            // 记住关闭 + 当前位置
+    }
     gPanelShown = false;
     SGLog("panel: closed by user -> remembered as hidden");
+
+    gPanelClosing = false;
 }
 
 void AIAPI SGOnPanelFlyout(AIPanelRef /*panel*/, ai::uint32 itemID)
@@ -439,8 +472,8 @@ bool SGEnsureContent()
     RECT rc;
     ::GetClientRect(reinterpret_cast<HWND>(win), &rc);
     if (rc.right <= 0 || rc.bottom <= 0) {
-        rc.right  = 244;
-        rc.bottom = 252;
+        rc.right  = kPanelW;
+        rc.bottom = kPanelDefaultH;
     }
 
     gContent = sgui::Create(gInstance, reinterpret_cast<HWND>(win),
@@ -506,6 +539,17 @@ void SGPanelLoadPrefs()
     if (SGRegReadDword(L"PanelInnerW", v) && v >= 80)  gPanelPrefs.innerW = static_cast<int>(v);
     if (SGRegReadDword(L"PanelInnerH", v) && v >= 60)  gPanelPrefs.innerH = static_cast<int>(v);
 
+    // 版式换代：老记录的高度是给 4 行勾选项留的，直接用会让面板底部空一大块
+    DWORD layoutVer = 0;
+    if (!SGRegReadDword(L"PanelLayout", layoutVer) || layoutVer != kPanelLayoutVer) {
+        if (gPanelPrefs.innerH > kPanelDefaultH) {
+            SGLog("panel prefs: layout v%lu -> clamp inner height %d -> %d",
+                  layoutVer, gPanelPrefs.innerH, kPanelDefaultH);
+            gPanelPrefs.innerH = kPanelDefaultH;
+        }
+        gPanelPrefs.layoutVer = kPanelLayoutVer;
+    }
+
     gPanelPrefs.hasRect = SGRegReadRect(L"PanelRect", gPanelPrefs.rect);
     if (gPanelPrefs.hasRect && !SGRectOnScreen(gPanelPrefs.rect)) {
         SGLog("panel prefs: saved rect is off screen -> ignore");
@@ -526,6 +570,7 @@ void SGPanelSavePrefs()
     SGRegWriteDword(L"PanelAutoOpen",  gPanelPrefs.autoOpen  ? 1u : 0u);
     SGRegWriteDword(L"PanelWasClosed", gPanelPrefs.wasClosed ? 1u : 0u);
     SGRegWriteDword(L"PanelMinimized", gPanelPrefs.minimized ? 1u : 0u);
+    SGRegWriteDword(L"PanelLayout",    kPanelLayoutVer);
     if (gPanelPrefs.innerW > 0) SGRegWriteDword(L"PanelInnerW", static_cast<DWORD>(gPanelPrefs.innerW));
     if (gPanelPrefs.innerH > 0) SGRegWriteDword(L"PanelInnerH", static_cast<DWORD>(gPanelPrefs.innerH));
     if (gPanelPrefs.hasRect)    SGRegWriteRect(L"PanelRect", gPanelPrefs.rect);
@@ -601,9 +646,9 @@ bool SGPanelCreateFrame()
 
     SGEnsureFlyout();   // 弹出菜单套件可能还没好，这时 gFlyout 为 NULL（只是缩进菜单里没图标）
 
-    AISize minSize(244, 252);
-    AISize prefConst(244, 264);
-    AISize prefUnconst(268, 280);
+    AISize minSize(kPanelW, kPanelMinH);
+    AISize prefConst(kPanelW, kPanelDefaultH);
+    AISize prefUnconst(kPanelW + 24, kPanelDefaultH + 16);
     AISize maxSize(1200, 2000);
 
     const AIErr err = sAIPanel->Create(gPluginRef,
@@ -686,11 +731,11 @@ void SGPanelToggle()
 
 void SGPanelDestroy()
 {
-    if (!gDestroying) {
-        // 销毁之前先把“这次的样子”存下来，下次启动才能原样还原
-        SGPanelSavePrefs();
-        gDestroying = true;
-    }
+    // v1.2.5：先立旗再存状态。原顺序（先 SavePrefs 再置位）在存盘那几步里
+    // 仍可能收到 AI 的关闭/尺寸回调，把状态又写回去。
+    const bool first = !gDestroying;
+    gDestroying = true;
+    if (first) SGPanelSavePrefs();
 
     if (gContent) {
         ::DestroyWindow(gContent);
@@ -704,7 +749,8 @@ void SGPanelDestroy()
         sAIPanelFlyoutMenu->Destroy(gFlyout);
         gFlyout = nullptr;
     }
-    gPanelShown = false;
+    gPanelShown   = false;
+    gPanelClosing = false;
 }
 
 void SGPanelRefresh()
@@ -723,8 +769,6 @@ void SGPanelSyncOptions()
     sgui::State st;
     st.tolerance     = gOptions.tolerance;
     st.unit          = gOptions.unit;
-    st.sameLayer     = gOptions.sameLayer;
-    st.selectResult  = gOptions.selectResult;
     st.showReport    = gOptions.showReport;
     st.includeGuides = gOptions.includeGuides;
     st.status        = gStatusText;

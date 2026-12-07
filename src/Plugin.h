@@ -19,8 +19,8 @@
 
 //------------------------------ 基本信息 -----------------------------------
 #define SG_PLUGIN_NAME        "LanYa Smart Group (兰雅智能群组)"
-#define SG_PLUGIN_VERSION     "1.2.1"
-#define SG_PLUGIN_VERSION_W   L"1.2.1"
+#define SG_PLUGIN_VERSION     "1.2.8"
+#define SG_PLUGIN_VERSION_W   L"1.2.8"
 
 //------------------------------ 作者信息 -----------------------------------
 #define SG_PLUGIN_AUTHOR      "兰雅"
@@ -29,23 +29,16 @@
 // 所有消息框/对话框标题统一用这个
 #define SG_PLUGIN_TITLE_W     L"兰雅智能群组  " SG_PLUGIN_VERSION_W
 
-// 子菜单的内部名（唯一即可，不要和别的插件重复）
-// 注意：内部名是插件在 AI 里的唯一标识，改它等于换插件，所以保持 v1.0 的值不变
-#define SG_MENU_GROUP_NAME    "AI Smart Group Group"
-// 子菜单显示名
-#define SG_MENU_GROUP_TITLE   "兰雅智能群组"
-
 // 资源 ID（与 res/resource.h 保持一致）
 #define SG_IDD_OPTIONS        101
+#define SG_IDD_MERGE          102    // 多图层“要不要合并到同一层”确认框
 
 //------------------------------ 全局对象 -----------------------------------
 extern SPPluginRef       gPluginRef;     // 本插件引用
 extern HINSTANCE         gInstance;      // DLL 模块句柄（对话框要用）
 
-extern AIMenuItemHandle  gMenuSmartGroup;   // 智能群组…（带参数对话框）
-extern AIMenuItemHandle  gMenuRepeat;       // 按上次容差再群组
-extern AIMenuItemHandle  gMenuPanel;        // 群组面板（AI 原生浮动面板）
-extern AIMenuItemHandle  gMenuAbout;        // 关于
+// v1.2.4：菜单里只留“群组面板”这一项（打开面板的唯一入口）
+extern AIMenuItemHandle  gMenuPanel;     // 群组面板（AI 原生浮动面板）
 
 //------------------------------ 参数 ---------------------------------------
 struct SGOptions {
@@ -53,14 +46,24 @@ struct SGOptions {
     // 用户会误以为插件没反应。0 依然可以在对话框里手动输入。
     double tolerance    = 1.0;    // 容差（单位见 unit），正=外扩，负=内缩
     int    unit         = 0;      // 0 = 毫米(mm)，1 = 磅(pt)
-    bool   sameLayer    = true;   // 只在同一图层内群组（AI 的群组不能跨图层）
-    bool   selectResult = true;   // 完成后选中结果
+    // v1.2.7：删掉了「只在同一图层内群组」和「完成后选中结果」两个开关。
+    //   跨图层现在由下面的 mergeLayers 统一处理（默认合并到最上层），
+    //   而“完成后选中结果”就是固定行为 —— 跑完总是选中结果，方便接着操作。
     bool   showReport   = true;   // 完成后显示统计
     // 辅助线是否计入外框（v1.0.5 起默认计入）：
     //   物件 / 群组里如果有辅助线（包括“建立辅助线”由物件转成的辅助线），
     //   外框要把辅助线的范围也算进去，也就是“以辅助线大小当作物件边界”。
     //   关掉它就等于回到老行为（kExcludeGuideBounds），只量看得见图形。
     bool   includeGuides = true;
+
+    // 多图层时怎么办（v1.2.3 引入，v1.2.7 默认改成“总是合并”）：
+    //   Illustrator 的群组不能跨图层，跨层相邻的对象按层分组就永远分不到一起。
+    //   唯一的路是先把对象搬到同一层（默认搬到这些图层里最上面那一层），
+    //   并保持它们原来的上下（前后）关系。
+    //     0 = 每次询问
+    //     1 = 总是合并到最上层再分组（v1.2.7 起的默认）
+    //     2 = 从不合并，按图层分别分组
+    int    mergeLayers = 1;
 
     // 换算成 pt —— Illustrator 内部所有坐标都是 pt（1pt = 1/72 英寸）
     double ToleranceInPoints() const

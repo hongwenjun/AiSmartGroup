@@ -180,10 +180,9 @@ void Layout(Ctx* c, int w, int h)
 
     y += rowH + Scale(8, c->dpi);
 
-    // ---- 4 个勾选项 ----
-    const int optIds[4] = { kActionToggleSameLayer, kActionToggleSelect,
-                            kActionToggleReport,    kActionToggleGuides };
-    for (int i = 0; i < 4; ++i) {
+    // ---- 2 个勾选项 ----
+    const int optIds[2] = { kActionToggleReport, kActionToggleGuides };
+    for (int i = 0; i < 2; ++i) {
         Widget cb;
         cb.action   = optIds[i];
         cb.rc.left  = M;
@@ -310,15 +309,11 @@ void Draw(Ctx* c, HDC dc, int w, int h)
             break;
         }
 
-        case kActionToggleSameLayer:
-        case kActionToggleSelect:
         case kActionToggleReport:
         case kActionToggleGuides: {
             bool checked = false;
             const wchar_t* label = L"";
             switch (wg.action) {
-            case kActionToggleSameLayer: checked = c->state.sameLayer;     label = L"只在同一图层内群组"; break;
-            case kActionToggleSelect:    checked = c->state.selectResult;  label = L"完成后选中结果";     break;
             case kActionToggleReport:    checked = c->state.showReport;    label = L"完成后显示统计";     break;
             default:                     checked = c->state.includeGuides; label = L"辅助线计入外框";     break;
             }
@@ -405,14 +400,12 @@ int HitTest(Ctx* c, POINT pt)
 void Toggle(Ctx* c, int action)
 {
     switch (action) {
-    case kActionToggleSameLayer: c->state.sameLayer     = !c->state.sameLayer;     break;
-    case kActionToggleSelect:    c->state.selectResult  = !c->state.selectResult;  break;
     case kActionToggleReport:    c->state.showReport    = !c->state.showReport;    break;
     case kActionToggleGuides:    c->state.includeGuides = !c->state.includeGuides; break;
     case kActionUnit:            c->state.unit          = (c->state.unit == 0) ? 1 : 0; break;
     default: return;
     }
-    ::InvalidateRect(::GetParent(c->edit), nullptr, FALSE);   // 占位，真正重绘见下
+    if (c->edit) ::InvalidateRect(::GetParent(c->edit), nullptr, FALSE);
 }
 
 LRESULT CALLBACK EditSub(HWND h, UINT msg, WPARAM wp, LPARAM lp,
@@ -593,8 +586,7 @@ LRESULT CALLBACK ContentProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 if (p == kActionUnit) {
                     c->state.unit = (c->state.unit == 0) ? 1 : 0;
                     Notify(c, kActionUnit);
-                } else if (p == kActionToggleSameLayer || p == kActionToggleSelect ||
-                           p == kActionToggleReport    || p == kActionToggleGuides) {
+                } else if (p == kActionToggleReport || p == kActionToggleGuides) {
                     Toggle(c, p);
                     Notify(c, p);
                 } else if (p == kActionGroup) {

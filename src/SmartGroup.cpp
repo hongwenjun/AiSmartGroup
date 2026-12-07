@@ -53,10 +53,22 @@ void SGLog(const char* utf8fmt, ...)
 {
     if (!utf8fmt) return;
 
+    static const unsigned long long kCap = 4ull * 1024 * 1024;   // 4 MB 上限
+
     const std::wstring path = SGLogPathW();
 
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"ab") != 0 || !f) return;
+
+    // 文件超限就轮转成 .old：回调死循环之类的情况会把日志刷到几十 MB
+    // （v1.2.5 之前那次刷了 4.4 万行），磁盘和打开速度都受影响。
+    if (std::ftell(f) >= static_cast<long>(kCap)) {
+        std::fclose(f);
+        f = nullptr;
+        const std::wstring oldPath = path + L".old";
+        ::MoveFileExW(path.c_str(), oldPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+        if (_wfopen_s(&f, path.c_str(), L"ab") != 0 || !f) return;
+    }
 
     // 新建文件时写 UTF-8 BOM，记事本/VS Code 打开都不会乱码
     if (std::ftell(f) == 0) fputs("\xEF\xBB\xBF", f);
@@ -211,8 +223,10 @@ void SGCollectChildren(AIArtHandle group, std::vector<AIArtHandle>& out);
 //   1) 容器里的子对象“全部”都被选中（或容器本身被选中）→ 整体展开，处理全部子对象
 //   2) 只有其中几个被选中（白箭头局部选择）           → 只处理这几个，其它绝不碰
 //
-// 判定办法：数一下“选择集里属于这个容器的后代”有多少个，和容器的直接子对象数比较。
-// 少 → 局部选择；相等/更多 → 整个容器被选中。
+// 判定办法：数一下“直接子对象里有几个命中（自己被选中，或它下面有被选中的后代）”。
+// 命中数 < 直接子对象数 → 局部选择；全部命中 → 整个容器被选中。
+// 注意不能拿“所有层级的被选后代数”去比：子群组很多时它很容易 >= 直接子对象数，
+// 嵌套场景下就会把局部选择误判成整组（v1.2.2 修的就是这个）。
 //
 // 容器包括：群组（kGroupArt）和图层组/子图层（IsArtLayerGroup）。两者都能安全展开，
 // 因为建组只是在容器内部重新排列子对象。
@@ -280,7 +294,29 @@ ASErr SGCollectSelection(std::vector<AIArtHandle>& items,
                 if (SGIsDescendantOf(a, cur)) desc.push_back(a);
             }
 
-            if (!desc.empty() && desc.size() < kids.size()) {
+            // 直接子对象里有几个“命中”：自己就被选中，或者它下面有被选中的后代。
+            // 只有“命中数 == 直接子对象数”才算整个容器被选中。
+            //
+            // v1.2.2 修的 bug：以前是拿“所有层级的被选后代数”和“直接子对象数”比。
+            // 群组下有 2 个子群组、各 20 个叶子时，白箭头框选子群组 A 里的 15 个叶子
+            // 会得到 desc=15 >= kids=2，于是被判成“整组选中”，展开成 2 个子群组，
+            // 40 个对象全部重排 —— 又把没选中的东西动了。
+            // 命中数只数“直接子对象”这一层，嵌套多深都不会再算错。
+            std::unordered_set<AIArtHandle> hitKids;
+            for (AIArtHandle a : desc) {
+                // 从被选对象往上爬，找到它所属的那个直接子对象
+                AIArtHandle kid  = a;
+                AIArtHandle up   = nullptr;
+                int         guard = 0;
+                while (guard++ < 4096 &&
+                       sAIArt->GetArtParent(kid, &up) == kNoErr && up && up != cur) {
+                    kid = up;
+                }
+                if (up == cur) hitKids.insert(kid);
+            }
+            const int hitCount = (int)hitKids.size();
+
+            if (hitCount > 0 && hitCount < (int)kids.size()) {
                 // ---- 局部选择：只处理被显式选中的那几个，绝不碰容器里其它对象 ----
                 const std::unordered_set<AIArtHandle> descSet(desc.begin(), desc.end());
                 std::vector<AIArtHandle> picked;
@@ -288,20 +324,27 @@ ASErr SGCollectSelection(std::vector<AIArtHandle>& items,
                     if (!SGHasSelectedAncestor(a, descSet))
                         picked.push_back(a);
                 }
-                if (!picked.empty()) {
-                    items = picked;
-                    if (info) {
-                        info->fromGroup      = true;
-                        info->insideGroup    = true;
-                        info->groupRoot      = cur;
-                        info->selectedInside = (int)picked.size();
-                    }
-                    SGLog("selection: partial inside %s %p -> %d object(s) "
-                          "(selected descendants=%d, children=%d)",
-                          SGContainerName(cur), (void*)cur,
-                          (int)picked.size(), (int)desc.size(), (int)kids.size());
+                if (picked.empty()) break;
+
+                items = picked;
+                if (info) {
+                    info->fromGroup      = true;
+                    info->insideGroup    = true;
+                    info->groupRoot      = cur;
+                    info->selectedInside = (int)picked.size();
                 }
-                break;      // 局部选择到此为止，不再往下钻
+                SGLog("selection: partial inside %s %p -> %d object(s) "
+                      "(selected descendants=%d, children=%d, hit children=%d)",
+                      SGContainerName(cur), (void*)cur,
+                      (int)picked.size(), (int)desc.size(), (int)kids.size(), hitCount);
+
+                // 只挑出“一个子容器”时（比如只选了子群组 A 里的几个叶子，
+                // 而选择集里带着 A 自己），继续钻进去看 A 内部哪些叶子被选中；
+                // 否则这一层会把 A 整组的框算进来，等于又把没选的叶子带上了。
+                // 其它情况（多个对象 / 叶子）到此为止。
+                if (!(items.size() == 1 && SGIsContainerArt(items[0]))) break;
+                ++depth;    // 往下钻一层也计深度，防止极端嵌套时死循环
+                continue;
             }
 
             // ---- 整个容器被选中：展开它，处理全部直接子对象 ----
@@ -468,15 +511,19 @@ inline sg::Rect SGRectIntersect(const sg::Rect& a, const sg::Rect& b)
 // kArtIsClipMask 的那个/那几个），用它的几何框兜住：只在可见框"大到超出蒙板"
 // 的时候取交集，所以可见框本来就正确时一个点都不会改。
 //
+// v1.2.2 修的 bug：以前先对“群组自己”查 kArtIsClipMask 做门槛，但 AIArt.h:245
+// 写得很清楚 —— 这个标志“can only be set on paths, compound paths, and text frame
+// objects, and only if the object is already contained within a clip group”（
+// AIGroup.h 也要求“用 AIArtSuite::GetArtUserAttr() 判断组成员里谁是蒙板”），
+// 所以群组上查它恒为 0，函数总在第一行就 return false，下面这段兜底从来没跑过。
+// 现在不再对群组做属性门槛：是不是剪切蒙版组，直接看直接子对象里有没有带
+// kArtIsClipMask 的成员 —— 有就是，没有就不是。
+//
 // 多个蒙板时取交集；蒙板数量、命中次数都会写日志。
 //----------------------------------------------------------------------------
 bool SGClipMaskRect(AIArtHandle art, sg::Rect& out, int* maskCount = nullptr)
 {
     if (!sAIArt || !art || !SGIsGroupArt(art)) return false;
-
-    ai::int32 groupAttr = 0;
-    if (sAIArt->GetArtUserAttr(art, kArtIsClipMask, &groupAttr) != kNoErr) return false;
-    if ((groupAttr & kArtIsClipMask) == 0) return false;      // 不是剪切蒙版组
 
     std::vector<AIArtHandle> kids;
     SGCollectChildren(art, kids);
@@ -828,11 +875,11 @@ bool SGGetArtRect(AIArtHandle art, sg::Rect& r, SGRectStats* stats = nullptr)
 }
 
 // 把 selection 恢复成 results
+// v1.2.7：“完成后选中结果”是固定行为（那个开关已从面板删掉），跑完总是选中结果。
 void SGSetResultSelection(const std::vector<AIArtHandle>& allSelected,
-                          const std::vector<AIArtHandle>& results,
-                          bool selectResult)
+                          const std::vector<AIArtHandle>& results)
 {
-    if (!selectResult || !sAIArt) return;
+    if (!sAIArt) return;
 
     for (AIArtHandle a : allSelected) {
         sAIArt->SetArtUserAttr(a, kArtSelected, 0);
@@ -879,31 +926,51 @@ void SGCollectChildren(AIArtHandle group, std::vector<AIArtHandle>& out)
     }
 }
 
-// 一个图层内的绘制顺序（由下到上）：art -> 序号
-bool SGPaintOrderMap(AILayerHandle layer, std::unordered_map<AIArtHandle, int>& out)
+// 图层根：GetFirstArtOfLayer() 给的不是“这一层第一个对象”，而是
+// **装这一层所有对象的那个容器**（SDK 原话：the group that contains all of the art
+// in that layer）。要让对象落到某一层的最底下，就是往这个容器里 kPlaceInsideOnBottom。
+AIArtHandle SGLayerRoot(AILayerHandle layer)
 {
-    out.clear();
-    if (!sAIArtSet || !layer) return false;
+    AIArtHandle root = nullptr;
+    if (!sAIArt || !layer) return nullptr;
+    if (sAIArt->GetFirstArtOfLayer(layer, &root) != kNoErr) return nullptr;
+    return root;
+}
 
-    AIArtSet set = nullptr;
-    if (sAIArtSet->NewArtSet(&set) != kNoErr || !set) return false;
+// 取一个对象在“自己所在图层”里的层级键：{顶层序号, 外层组内序号, …, 自身序号}，
+// 统一按“前 -> 后”编号（0 = 最前面/最上面）。
+//
+// v1.2.8：原来这里用 ArtSetSuite::LayerArtSet() 的序号，可那个函数**没写顺序**，
+// 实测拿到的序号方向是反的（后面的大、前面的小），和兄弟链方向不一致 ——
+// 跨图层合并时 deepKey 一倒，"底层的对象"就被当成"最前面的"先塞进去，
+// 于是合并后它们跑到了上层对象上面。现在两边统一只认兄弟链：
+// GetArtFirstChild/GetArtSibling 的方向是 SDK 明确写死的
+// （AIArt.h：Before = above or in front in the paint order）。
+template <class CacheFn>
+void SGZKeyOf(AIArtHandle art, AIArtHandle layerRoot,
+              std::vector<int>& key, CacheFn cache)
+{
+    key.clear();
+    if (!sAIArt || !art) { key.push_back(0); return; }
 
-    bool ok = false;
-    if (sAIArtSet->LayerArtSet(layer, set) == kNoErr) {
-        size_t n = 0;
-        if (sAIArtSet->CountArtSet(set, &n) == kNoErr) {
-            out.reserve(n);
-            for (size_t i = 0; i < n; ++i) {
-                AIArtHandle a = nullptr;
-                if (sAIArtSet->IndexArtSet(set, i, &a) == kNoErr && a)
-                    out[a] = static_cast<int>(i);
-            }
-            ok = !out.empty();
-        }
+    AIArtHandle cur = art;
+    int guard = 0;
+    while (cur && cur != layerRoot && guard++ < 64) {
+        AIArtHandle par = nullptr;
+        if (sAIArt->GetArtParent(cur, &par) != kNoErr || !par) break;
+
+        const std::unordered_map<AIArtHandle, int>& m = cache(par);
+        const auto f = m.find(cur);
+        key.push_back((f == m.end()) ? 0x7fffffff : f->second);
+        cur = par;
     }
+    std::reverse(key.begin(), key.end());
+    if (key.empty()) key.push_back(0);
+}
 
-    sAIArtSet->DisposeArtSet(&set);
-    return ok;
+bool SGKeyLess(const std::vector<int>& a, const std::vector<int>& b)
+{
+    return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end());
 }
 
 // 群组内部的绘制顺序（由下到上）：child -> 序号
@@ -930,11 +997,11 @@ bool SGSiblingOrderMap(AIArtHandle parent, std::unordered_map<AIArtHandle, int>&
 //------------------------------ 分组 ---------------------------------------
 
 struct SGItem {
-    AIArtHandle   art   = nullptr;
-    AILayerHandle layer = nullptr;
-    AIArtHandle   parent = nullptr;      // 所在群组；顶层对象为 nullptr（父级是图层）
-    sg::Rect      rect;
-    long long     orderKey = 0;          // 遍历序号：0 = 最前面（最上层）
+    AIArtHandle      art   = nullptr;
+    AILayerHandle    layer = nullptr;
+    AIArtHandle      parent = nullptr;   // 所在群组；顶层对象为 nullptr（父级是图层）
+    sg::Rect         rect;
+    std::vector<int> zKey;               // 层级键：0 = 最前面（最上层），逐层兄弟序号
 };
 
 // 把 members 合成一个群组。
@@ -995,6 +1062,259 @@ AIArtHandle SGBuildGroup(std::vector<SGItem>& items, const std::vector<int>& mem
     return group;
 }
 
+//----------------------------------------------------------------------------
+// 多图层合并（v1.2.3）
+//
+// 背景：Illustrator 里一个群组只能属于一个图层（组就是图层的子容器），
+// ReorderArt 也只能在同一个父容器内换位。所以"跨图层的对象分成同一组"这件事，
+// 结构上只有一条路：先把它们搬到同一个图层。这会改掉图层归属和上下顺序，
+// 所以默认不自己动，先问一句（见 SGOptions::mergeLayers）。
+//----------------------------------------------------------------------------
+
+// 图层树的先序排名：0 = 最上面那一层（含子图层，顺序和图层面板一致）
+void SGRankLayers(std::map<AILayerHandle, int>& rank)
+{
+    rank.clear();
+    if (!sAILayer) return;
+
+    AILayerHandle l = nullptr;
+    if (sAILayer->GetFirstLayer(&l) != kNoErr || !l) return;
+
+    int i = 0;
+    int guard = 0;
+    while (l && guard++ < 20000) {
+        rank[l] = i++;
+        AILayerHandle next = nullptr;
+        if (sAILayer->GetNextPreorderLayer(l, &next) != kNoErr || !next) break;
+        l = next;
+    }
+}
+
+std::wstring SGLayerTitle(AILayerHandle layer)
+{
+    if (!sAILayer || !layer) return L"（未知图层）";
+    ai::UnicodeString t;
+    if (sAILayer->GetLayerTitle(layer, t) != kNoErr) return L"（未知图层）";
+
+    std::wstring out;
+    for (ASUnicode c : t.as_ASUnicode()) out.push_back(static_cast<wchar_t>(c));
+    return out;
+}
+
+// 日志里的中文/图层名要显式转成 UTF-8：
+// 直接往 printf 的 %ls 里塞宽字符会走 C 运行时的 locale 转换，
+// 默认 "C" locale 遇到中文就整行格式化失败（日志里那几行一直是空白的）。
+std::string SGU8(const std::wstring& w)
+{
+    if (w.empty()) return std::string();
+    const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                                        nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return std::string();
+    std::string s(static_cast<size_t>(n), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()),
+                          &s[0], n, nullptr, nullptr);
+    return s;
+}
+
+// 这个对象是不是在“真正的群组”里（而不是图层的顶层）。
+// 注意：GetArtParent() 对图层里的顶层对象返回的是**图层组**，不是 nullptr ——
+// v1.2.3 用 `if (parent) continue` 判断“组内对象”，结果把所有对象都当成组内的，
+// 一个都不搬，merge 从来没执行过。判据必须是「父级不是图层组」。
+bool SGInsideRealGroup(AIArtHandle art)
+{
+    if (!sAIArt || !art) return false;
+    AIArtHandle parent = nullptr;
+    if (sAIArt->GetArtParent(art, &parent) != kNoErr || !parent) return false;
+    return !SGIsLayerGroup(parent);
+}
+
+// 对象是否处在剪切蒙板组里（沿着祖先链，任何一层的子对象里有 kArtIsClipMask 成员）。
+// 这类对象被搬出原组等于蒙板失效，跨层合并时必须原样留着。
+bool SGInsideClipGroup(AIArtHandle art)
+{
+    if (!sAIArt || !art) return false;
+
+    AIArtHandle parent = nullptr;
+    if (sAIArt->GetArtParent(art, &parent) != kNoErr || !parent) return false;
+
+    int guard = 0;
+    while (parent && guard++ < 256) {
+        AIArtHandle kid = nullptr;
+        if (sAIArt->GetArtFirstChild(parent, &kid) == kNoErr && kid) {
+            AIArtHandle cur = kid;
+            int g = 0;
+            while (cur && g++ < 100000) {
+                ai::int32 attr = 0;
+                if (sAIArt->GetArtUserAttr(cur, kArtIsClipMask, &attr) == kNoErr &&
+                    (attr & kArtIsClipMask)) {
+                    return true;
+                }
+                AIArtHandle next = nullptr;
+                if (sAIArt->GetArtSibling(cur, &next) != kNoErr) break;
+                cur = next;
+            }
+        }
+        AIArtHandle up = nullptr;
+        if (sAIArt->GetArtParent(parent, &up) != kNoErr) break;
+        parent = up;
+    }
+    return false;
+}
+
+// 把 moveIdx 里的对象按原上下顺序搬到 target 图层的**底部**。
+//   · v1.2.6 起**群组内的对象也搬**：从原群组/子图层里提到目标图层，原容器可能变空。
+//     （v1.2.3 ~ v1.2.5 只搬 `parent == nullptr` 的，而 AI 顶层对象的 parent 是图层组，
+//       于是可搬集合恒为空，确认框都没弹过 —— 这就是“跨图层群组一直失效”的根因。）
+//   · 剪切蒙板组的成员除外：搬走等于蒙板失效，留在原图层按层单独分组；
+//   · 目标层选的是“这些图层里最上面的一层”，所以被搬的对象原本都在它的后面 ——
+//     必须落到目标层**所有内容的下边**，目标层原有内容的上下关系才一点不变。
+//   · 被搬对象之间的次序：先按图层从上到下、同层内按前后排队，再依次塞进去。
+//
+// v1.2.8 改了两处，都是 v1.2.7「底层对象跑到上层对象上面」的原因：
+//   1) 排序键换了方向：原来用 LayerArtSet() 的序号当“顶层序号”，这个函数的顺序
+//      SDK 没保证，实测是反的（后面的大），于是本来在最下面的对象排到了最前面；
+//      现在统一用兄弟链（GetArtFirstChild/GetArtSibling，SDK 写明 Before = 前面），
+//      和建组那边用的是同一套方向。
+//   2) 插入方式换了：原来第一下用 kPlaceBelow 挂在一个“锚点”上，而
+//      GetFirstArtOfLayer() 拿到的其实是**图层容器**而不是最后一个对象，
+//      等于把对象挂在一个容器上，落点由 AI 自己解释 —— 实测会跑到该层顶部。
+//      现在每个对象都 kPlaceInsideOnBottom 进图层容器：谁后放谁就更靠下，
+//      按“前 -> 后”的顺序放一遍，正好还原原来的上下关系，也不依赖任何锚点。
+//   · 每个都问一次 GetLayerOfArt 确认真的进了目标层（跨层 ReorderArt 可能静默失败），
+//     没成功就留在原图层。
+// items 里的 layer / parent 会跟着更新。返回成功搬动的个数。
+int SGMergeToLayer(std::vector<SGItem>& items,
+                   const std::vector<int>& moveIdx,
+                   AILayerHandle target,
+                   const std::map<AILayerHandle, int>& layerRank)
+{
+    if (moveIdx.empty() || !sAIArt || !target) return 0;
+
+    AIArtHandle targetRoot = SGLayerRoot(target);
+    if (!targetRoot) {
+        SGLog("merge: layer %p has no root container, skip merging", (void*)target);
+        return 0;
+    }
+
+    // 兄弟链缓存：同一个父容器只枚举一次
+    std::unordered_map<AIArtHandle, std::unordered_map<AIArtHandle, int>> sibOrder;
+    auto siblingIndex = [&](AIArtHandle parent) -> const std::unordered_map<AIArtHandle, int>& {
+        auto f = sibOrder.find(parent);
+        if (f == sibOrder.end()) {
+            std::unordered_map<AIArtHandle, int> m;
+            SGSiblingOrderMap(parent, m);
+            f = sibOrder.emplace(parent, std::move(m)).first;
+        }
+        return f->second;
+    };
+
+    // 每个对象在自己图层里的层级键（前 -> 后）。搬之前算，搬完就查不到了。
+    std::map<int, std::vector<int>> zKey;
+    for (int idx : moveIdx) {
+        std::vector<int> key;
+        SGZKeyOf(items[idx].art, SGLayerRoot(items[idx].layer), key, siblingIndex);
+        zKey[idx] = std::move(key);
+    }
+
+    auto rankOf = [&layerRank](AILayerHandle l) {
+        const auto f = layerRank.find(l);
+        return (f == layerRank.end()) ? 0x7fffffff : f->second;
+    };
+
+    // 队列：图层序小的（靠上）排前面，同层内层级键小的（靠前）排前面。
+    std::vector<int> seq(moveIdx);
+    std::stable_sort(seq.begin(), seq.end(), [&](int a, int b) {
+        const int ra = rankOf(items[a].layer);
+        const int rb = rankOf(items[b].layer);
+        if (ra != rb) return ra < rb;
+        return SGKeyLess(zKey[a], zKey[b]);
+    });
+
+    // 依次“放进目标图层最底部”：先放的在上面，后放的压到它下面。
+    auto placeAll = [&]() -> int {
+        int n = 0;
+        for (int idx : seq) {
+            AIArtHandle art = items[idx].art;
+            const ASErr e = sAIArt->ReorderArt(art, kPlaceInsideOnBottom, targetRoot);
+
+            AILayerHandle now = nullptr;
+            const bool ok = (e == kNoErr) &&
+                            sAIArt->GetLayerOfArt(art, &now) == kNoErr && now == target;
+            if (!ok) {
+                SGLog("merge: art %p -> layer %p failed (err=%d, ended in %p), keep as is",
+                      (void*)art, (void*)target, (int)e, (void*)now);
+                continue;
+            }
+            items[idx].layer = target;
+            AIArtHandle newParent = nullptr;
+            if (sAIArt->GetArtParent(art, &newParent) != kNoErr) newParent = nullptr;
+            items[idx].parent = newParent;
+            ++n;
+        }
+        return n;
+    };
+
+    const int moved = placeAll();
+
+    // 自检：搬完之后按兄弟链再看一遍 ——
+    //   ① 被搬对象之间的先后必须和 seq 一致；
+    //   ② 必须全部排在目标层原有对象的后面（原有内容的上下关系一点没动）。
+    // 不满足就再放一遍（同一套操作，正常情况下幂等；能救的只有“某次静默失败”），
+    // 并把结论写进日志 —— 万一 AI 的跨层重排和文档不符，日志能立刻定位。
+    {
+        std::unordered_map<AIArtHandle, int> seqIndex;
+        seqIndex.reserve(seq.size());
+        for (size_t i = 0; i < seq.size(); ++i) seqIndex[items[seq[i]].art] = static_cast<int>(i);
+
+        std::vector<AIArtHandle> order;
+        SGCollectChildren(targetRoot, order);          // 前 -> 后
+
+        std::vector<int> seen;                          // 被搬对象的实际顺序（seq 下标）
+        int lastStay = -1, firstMove = 0x7fffffff;
+        for (size_t i = 0; i < order.size(); ++i) {
+            const auto f = seqIndex.find(order[i]);
+            if (f != seqIndex.end()) {
+                seen.push_back(f->second);
+                firstMove = std::min(firstMove, static_cast<int>(i));
+            } else {
+                lastStay = std::max(lastStay, static_cast<int>(i));
+            }
+        }
+
+        const bool ordered  = std::is_sorted(seen.begin(), seen.end());
+        const bool belowAll = (firstMove == 0x7fffffff) || (firstMove > lastStay);
+        const bool complete = (seen.size() == seq.size());      // 有没有对象没搬进来
+        if (!ordered || !belowAll || !complete) {
+            SGLog("merge: order check FAILED (moved=%d seen=%d ordered=%d belowAll=%d "
+                  "complete=%d firstMove=%d lastStay=%d) -> retry",
+                  moved, (int)seen.size(), ordered ? 1 : 0, belowAll ? 1 : 0,
+                  complete ? 1 : 0, firstMove, lastStay);
+            placeAll();
+
+            SGCollectChildren(targetRoot, order);
+            seen.clear();
+            lastStay = -1; firstMove = 0x7fffffff;
+            for (size_t i = 0; i < order.size(); ++i) {
+                const auto f = seqIndex.find(order[i]);
+                if (f != seqIndex.end()) {
+                    seen.push_back(f->second);
+                    firstMove = std::min(firstMove, static_cast<int>(i));
+                } else {
+                    lastStay = std::max(lastStay, static_cast<int>(i));
+                }
+            }
+            SGLog("merge: after retry ordered=%d belowAll=%d complete=%d",
+                  std::is_sorted(seen.begin(), seen.end()) ? 1 : 0,
+                  ((firstMove == 0x7fffffff) || (firstMove > lastStay)) ? 1 : 0,
+                  (seen.size() == seq.size()) ? 1 : 0);
+        } else {
+            SGLog("merge: order ok (moved=%d, all below layer's own content)", moved);
+        }
+    }
+
+    return moved;
+}
+
 } // namespace
 
 //----------------------------------------------------------------------------
@@ -1037,9 +1357,9 @@ ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
             return kNoErr;   // 用户取消
         }
         SGOptionsSave();
-        SGLog("options: tol=%.3f unit=%d sameLayer=%d select=%d report=%d",
-              gOptions.tolerance, gOptions.unit, (int)gOptions.sameLayer,
-              (int)gOptions.selectResult, (int)gOptions.showReport);
+        SGLog("options: tol=%.3f unit=%d report=%d guides=%d merge=%d",
+              gOptions.tolerance, gOptions.unit, (int)gOptions.showReport,
+              (int)gOptions.includeGuides, gOptions.mergeLayers);
     }
 
     std::vector<AIArtHandle> selected, allSelected;
@@ -1136,84 +1456,181 @@ ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
         }
     }
 
+    // ---- 1.5 跨图层：合并到最上面那一层（v1.2.3 引入，v1.2.6 修好，v1.2.7 起默认执行）----
+    // AI 的群组不能跨图层，跨层挨着的对象按图层分开算就永远分不到一组。
+    // 要一次分成一组，只能先把对象搬到同一层。v1.2.7 起默认直接合并
+    // （gOptions.mergeLayers = 1），搬完后保持它们原来的上下关系 ——
+    // 参数设置里仍可改成“先询问”或“按图层分别分组”。
+    std::wstring mergedToName;
+    bool         mergeFailed = false;      // 用户选了“合并”，但一个都没搬动
+    {
+        std::vector<int>        movable;          // 可搬的：顶层对象 + 群组/子图层内的对象
+        std::set<AILayerHandle> movableLayers;
+        int                     inGroup = 0;      // 其中“在真群组里”的数量（会被提出原群组）
+        int                     inClip  = 0;      // 剪切蒙板组成员：不动
+
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (items[i].parent && SGInsideClipGroup(items[i].art)) { ++inClip; continue; }
+            if (items[i].parent && SGInsideRealGroup(items[i].art)) ++inGroup;
+            movable.push_back(static_cast<int>(i));
+            movableLayers.insert(items[i].layer);
+        }
+
+        SGLog("layer-merge: items=%d movable=%d in-group=%d clip=%d layers=%d",
+              (int)items.size(), (int)movable.size(), inGroup, inClip,
+              (int)movableLayers.size());
+
+        if (movableLayers.size() >= 2) {
+            // 目标层 = 这些图层里最上面的一层
+            std::map<AILayerHandle, int> rank;
+            SGRankLayers(rank);
+
+            AILayerHandle target = nullptr;
+            int           best   = 0x7fffffff;
+            for (AILayerHandle l : movableLayers) {
+                const auto f = rank.find(l);
+                const int  r = (f == rank.end()) ? 0x7fffffff : f->second;
+                if (!target || r < best) { target = l; best = r; }
+            }
+
+            int  doMerge = gOptions.mergeLayers;   // 0 问 / 1 合并 / 2 按层分
+            bool dontAsk = false;
+
+            if (doMerge == 0 && target) {
+                const std::wstring targetName = SGLayerTitle(target);
+
+                // 有群组内对象 / 剪切蒙板对象时补一句，让人知道会发生什么
+                std::wstring note;
+                if (inGroup > 0) {
+                    wchar_t b[256] = { 0 };
+                    _snwprintf_s(b, _countof(b), _TRUNCATE,
+                        L"\n\n（其中 %d 个在群组/子图层里，会被提到目标图层，原容器可能变空）",
+                        inGroup);
+                    note += b;
+                }
+                if (inClip > 0) {
+                    wchar_t b[256] = { 0 };
+                    _snwprintf_s(b, _countof(b), _TRUNCATE,
+                        L"\n\n（剪切蒙板组里的 %d 个对象无法搬动，仍留在原图层）", inClip);
+                    note += b;
+                }
+
+                wchar_t msg[1200] = { 0 };
+                _snwprintf_s(msg, _countof(msg), _TRUNCATE,
+                    L"选中的 %d 个对象分布在 %d 个图层里。\n\n"
+                    L"Illustrator 的群组不能跨图层：跨层挨着的对象如果按图层分别分组，"
+                    L"永远分不到同一组。\n\n"
+                    L"要一次分成一组，只能先把它们合并到同一图层：\n"
+                    L"    目标图层「%ls」（这些图层里最上面的一层）\n\n"
+                    L"合并后会按原来的上下顺序压到该层内容的后面，顺序不变；"
+                    L"但这些对象会离开原图层（图层级的不透明度/效果不再作用于它们）。"
+                    L"整个操作可以一步撤销。%ls",
+                    (int)items.size(), (int)movableLayers.size(), targetName.c_str(),
+                    note.c_str());
+
+                const int r = SGAskMultiLayerMerge(msg, &dontAsk);
+                if (r == 0) {
+                    SGLog("ABORT: cancelled at multi-layer prompt");
+                    return kNoErr;
+                }
+                doMerge = (r == 1) ? 1 : 2;
+                if (dontAsk) {
+                    gOptions.mergeLayers = doMerge;
+                    SGOptionsSave();
+                    SGLog("multi-layer: user picked '%s' and asked not to be asked again",
+                          (doMerge == 1) ? "merge" : "per-layer");
+                }
+            }
+
+            if (doMerge == 1 && target) {
+                std::vector<int> moveIdx;
+                for (int idx : movable) {
+                    if (items[idx].layer != target) moveIdx.push_back(idx);
+                }
+
+                SGSetUndoText("兰雅智能群组（合并图层）");
+                const int moved = SGMergeToLayer(items, moveIdx, target, rank);
+                if (moved > 0) mergedToName = SGLayerTitle(target);
+                if (moved == 0 && !moveIdx.empty()) mergeFailed = true;
+
+                const std::string targetU8 = SGU8(SGLayerTitle(target));
+                SGLog("multi-layer: %d layer(s), target=%p \"%s\", candidates=%d moved=%d "
+                      "(in-group=%d clip-skipped=%d)",
+                      (int)movableLayers.size(), (void*)target, targetU8.c_str(),
+                      (int)moveIdx.size(), moved, inGroup, inClip);
+            }
+        } else if (movableLayers.size() == 1 && inClip > 0) {
+            SGLog("multi-layer: only %d layer, %d clip-mask object(s) left as is",
+                  (int)movable.size(), inClip);
+        }
+    }
+
     // ---- 2. 按图层分桶 + 计算绘制顺序（前 -> 后，序号 0 = 最上层）----
-    // 顶层对象：用 LayerArtSet() 的文档顺序；
-    // 群组内部对象：LayerArtSet() 只看得到群组本身，得按兄弟链枚举。
+    // v1.2.8：统一走兄弟链（SGZKeyOf）。原来这里对“全是顶层对象”的桶用
+    // LayerArtSet() 的顺序，对群组内的用兄弟链 —— 两套方向不一致，
+    // 混在一起排出来的顺序就会翻。现在只有一套，和合并那边完全一致。
+    // 搬过图层之后这里必须重算，所以整段包成 lambda。
     std::map<AILayerHandle, std::vector<int>> byLayer;
-    for (size_t i = 0; i < items.size(); ++i)
-        byLayer[items[i].layer].push_back(static_cast<int>(i));
+    auto computeOrder = [&]() {
+        byLayer.clear();
+        for (size_t i = 0; i < items.size(); ++i)
+            byLayer[items[i].layer].push_back(static_cast<int>(i));
 
-    std::map<AILayerHandle, std::unordered_map<AIArtHandle, int>> layerOrder;
-    for (auto& kv : byLayer) {
-        bool allTopLevel = true;
-        for (int idx : kv.second) {
-            if (items[idx].parent) { allTopLevel = false; break; }
-        }
-        std::unordered_map<AIArtHandle, int> order;
-        if (allTopLevel && SGPaintOrderMap(kv.first, order))
-            layerOrder[kv.first] = std::move(order);
-        else if (!allTopLevel)
-            SGLog("layer %p: contains art inside group(s), use sibling order", (void*)kv.first);
-
-        SGLog("layer %p: %d item(s)", (void*)kv.first, (int)kv.second.size());
-    }
-
-    std::map<AIArtHandle, std::unordered_map<AIArtHandle, int>> siblingOrder;
-    std::map<AIArtHandle, int> parentRank;
-    for (size_t i = 0; i < items.size(); ++i) {
-        const AIArtHandle p = items[i].parent;
-        if (!p || siblingOrder.find(p) != siblingOrder.end()) continue;
-
-        std::unordered_map<AIArtHandle, int> order;
-        if (SGSiblingOrderMap(p, order)) {
-            siblingOrder[p] = std::move(order);
-            parentRank[p]   = static_cast<int>(parentRank.size()) + 1;
-            SGLog("group %p: sibling order of %d child(ren)", (void*)p, (int)siblingOrder[p].size());
-        }
-    }
-
-    for (size_t i = 0; i < items.size(); ++i) {
-        SGItem& it = items[i];
-        long long key = static_cast<long long>(i);       // 兜底：保持选择集顺序
-
-        if (!it.parent) {
-            const auto lo = layerOrder.find(it.layer);
-            if (lo != layerOrder.end()) {
-                const auto f = lo->second.find(it.art);
-                if (f != lo->second.end()) key = f->second;
+        std::map<AIArtHandle, std::unordered_map<AIArtHandle, int>> siblingOrder;
+        auto siblingIndex = [&](AIArtHandle parent) -> const std::unordered_map<AIArtHandle, int>& {
+            auto f = siblingOrder.find(parent);
+            if (f == siblingOrder.end()) {
+                std::unordered_map<AIArtHandle, int> m;
+                SGSiblingOrderMap(parent, m);
+                f = siblingOrder.emplace(parent, std::move(m)).first;
+                SGLog("group %p: sibling order of %d child(ren)", (void*)parent, (int)f->second.size());
             }
-        } else {
-            const auto so = siblingOrder.find(it.parent);
-            if (so != siblingOrder.end()) {
-                const auto f = so->second.find(it.art);
-                if (f != so->second.end())
-                    key = static_cast<long long>(parentRank[it.parent]) * 1000000LL + f->second;
-            }
-        }
-        it.orderKey = key;
-    }
+            return f->second;
+        };
 
-    for (auto& kv : byLayer) {
-        std::stable_sort(kv.second.begin(), kv.second.end(),
-                         [&](int a, int b) { return items[a].orderKey < items[b].orderKey; });
-    }
+        for (size_t i = 0; i < items.size(); ++i) {
+            SGItem& it = items[i];
+            SGZKeyOf(it.art, SGLayerRoot(it.layer), it.zKey, siblingIndex);
+        }
+
+        for (auto& kv : byLayer) {
+            SGLog("layer %p: %d item(s)", (void*)kv.first, (int)kv.second.size());
+            std::stable_sort(kv.second.begin(), kv.second.end(),
+                             [&](int a, int b) { return SGKeyLess(items[a].zKey, items[b].zKey); });
+        }
+    };
+    computeOrder();
 
     // 把 members 按原绘制顺序（前 -> 后）排好，建组时再倒着插进群组
     auto sortByPaintOrder = [&](std::vector<int>& members) {
         std::stable_sort(members.begin(), members.end(),
-                         [&](int a, int b) { return items[a].orderKey < items[b].orderKey; });
+                         [&](int a, int b) { return SGKeyLess(items[a].zKey, items[b].zKey); });
     };
 
     const double tolerance = gOptions.ToleranceInPoints();
     const auto   tStart    = std::chrono::high_resolution_clock::now();
 
     // ---- 3. 聚类 ----
-    // sameLayer=true ：逐图层独立聚类（AI 的群组本来就不能跨图层，这样最稳）
-    // sameLayer=false：全局聚类，之后建组时再按图层拆开（同组跨图层会拆成多组）
+    // v1.2.7：「只在同一图层内群组」这个开关删掉了，改由“对象实际落在几层”自动决定：
+    //   · 都进同一层了（跨层合并成功，或本来就只有一层）→ 全局聚类，
+    //     跨层原本挨着的对象才能真正进同一个簇；
+    //   · 仍分散在多层（mergeLayers=2、或者有剪切蒙板对象搬不动）→ 逐层独立聚类。
+    //     注意不能在这种情况用全局聚类：A 在图层1、B 在图层2、C 在图层1，
+    //     A 挨着 B、B 挨着 C 但 A 不挨着 C，全局聚类会顺着 B 把 A、C 串成一簇，
+    //     拆层之后就成了一个“隔着一段距离的组”。
     sg::ClusterStats stats;
     std::vector<std::vector<int>> clusters;
 
-    if (gOptions.sameLayer) {
+    std::set<AILayerHandle> layersNow;
+    for (const SGItem& it : items) layersNow.insert(it.layer);
+
+    if (layersNow.size() <= 1) {
+        std::vector<sg::Rect> rects;
+        rects.reserve(items.size());
+        for (const SGItem& it : items) rects.push_back(it.rect);
+        clusters = sg::ClusterRects(rects, tolerance, &stats);
+        SGLog("cluster: global (all %d item(s) in one layer)", (int)items.size());
+    } else {
         for (auto& kv : byLayer) {
             std::vector<sg::Rect> rects;
             rects.reserve(kv.second.size());
@@ -1229,11 +1646,8 @@ ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
                 clusters.push_back(std::move(mapped));
             }
         }
-    } else {
-        std::vector<sg::Rect> rects;
-        rects.reserve(items.size());
-        for (const SGItem& it : items) rects.push_back(it.rect);
-        clusters = sg::ClusterRects(rects, tolerance, &stats);
+        SGLog("cluster: per-layer (%d item(s) still spread over %d layer(s))",
+              (int)items.size(), (int)layersNow.size());
     }
 
     const auto tClustered = std::chrono::high_resolution_clock::now();
@@ -1286,7 +1700,7 @@ ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
     }
 
     // ---- 5. 收尾 ----
-    SGSetResultSelection(allSelected, results, gOptions.selectResult);
+    SGSetResultSelection(allSelected, results);
     if (sAIDocument) {
         // 建组改了结构：先让 AI 重算缓存的图稿属性（外框/选中态），再重绘。
         // 少了 SyncDocument，面板里跑完偶尔会看到旧外框，像"没动静"。
@@ -1298,10 +1712,13 @@ ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
     const double msCluster = std::chrono::duration<double, std::milli>(tClustered - tStart).count();
     const double msTotal   = std::chrono::duration<double, std::milli>(tEnd - tStart).count();
 
+    const std::string mergeU8 = mergedToName.empty() ? std::string("-") : SGU8(mergedToName);
     SGLog("done: items=%d groups=%d solo=%d split=%d failed=%d tolPt=%.3f ms=%.1f "
+          "merge=%s "
           "bounds[visible=%d control=%d legacy=%d guideGeo=%d guideAffected=%d maskClipped=%d includeGuides=%d]",
           (int)items.size(), groupCount, soloCount, splitCount, failCount,
-          tolerance, msTotal, bstats.visible, bstats.control, bstats.legacy,
+          tolerance, msTotal, mergeU8.c_str(),
+          bstats.visible, bstats.control, bstats.legacy,
           bstats.guideGeometry, bstats.guideAffected, bstats.maskClipped,
           gOptions.includeGuides ? 1 : 0);
 
@@ -1340,6 +1757,20 @@ ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
                          L"\n选择：在群组内部操作，只处理你选中的 %d 个对象。",
                          (int)items.size());
         }
+    }
+
+    // 搬过图层一定要说清楚：用户的图层归属被改了，得知道改到了哪一层
+    if (!mergedToName.empty()) {
+        wchar_t mergeNote[256] = { 0 };
+        _snwprintf_s(mergeNote, _countof(mergeNote), _TRUNCATE,
+                     L"\n图层：跨图层的对象已按原上下顺序合并到「%ls」的底部再分组（可一步撤销）。",
+                     mergedToName.c_str());
+        wcsncat_s(selNote, _countof(selNote), mergeNote, _TRUNCATE);
+    } else if (mergeFailed) {
+        wcsncat_s(selNote, _countof(selNote),
+                  L"\n图层：没能把对象搬到同一图层（ReorderArt 失败），"
+                  L"这次仍按图层分别分组，详见日志。",
+                  _TRUNCATE);
     }
 
     // 出问题的时候一定要说话 —— 不能因为用户关了“显示统计”就一片沉默
@@ -1408,12 +1839,6 @@ ASErr SGRunSmartGroup(bool showDialog, std::wstring* summary)
     }
 
     return kNoErr;
-}
-
-// 菜单入口（保持老签名，内部转给 SGRunSmartGroup）
-ASErr SGCmdSmartGroup(bool showDialog)
-{
-    return SGRunSmartGroup(showDialog, nullptr);
 }
 
 //----------------------------------------------------------------------------
